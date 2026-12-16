@@ -13,7 +13,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261216-5"
+APP_VERSION="20261217-1"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -568,6 +568,44 @@ async def api_create_category(req):
         logging.exception("Could not create category")
         return web.json_response({"message":"Не удалось создать категорию."},status=500)
 
+async def api_update_product(req):
+    uid=verified_user(req)
+    if uid is None:
+        return web.json_response({"message":"Не удалось проверить Telegram."},status=401)
+    if not isadmin(uid):
+        return web.json_response({"message":"Недостаточно прав."},status=403)
+    try:
+        body=await req.json()
+        product_id=int(body.get("product_id",0))
+        category_id=int(body.get("category_id",0))
+        title=str(body.get("title","")).strip()
+        description=str(body.get("description","")).strip()
+        price=float(str(body.get("price","")).replace(",","."))
+        stock=int(body.get("stock",0))
+        if product_id<=0: raise ValueError("Не указан товар.")
+        if not 1<=len(title)<=100: raise ValueError("Название должно содержать от 1 до 100 символов.")
+        if len(description)>1500: raise ValueError("Описание слишком длинное (максимум 1500 символов).")
+        if not math.isfinite(price) or price<0: raise ValueError("Цена должна быть неотрицательным числом.")
+        if stock<0: raise ValueError("Остаток не может быть отрицательным.")
+        with db() as c:
+            if not c.execute("SELECT id FROM products WHERE id=?",(product_id,)).fetchone():
+                return web.json_response({"message":"Товар не найден."},status=404)
+            if not c.execute("SELECT id FROM categories WHERE id=?",(category_id,)).fetchone():
+                return web.json_response({"message":"Выбранная категория не найдена."},status=400)
+            if "image_url" in body:
+                image_url=str(body.get("image_url","")).strip()
+                if image_url and (len(image_url)>1000 or not (image_url.startswith("https://") or (image_url.startswith("/media/") and Path(image_url).name==image_url.removeprefix("/media/")))):
+                    raise ValueError("Некорректный адрес изображения.")
+                c.execute("UPDATE products SET category_id=?,title=?,description=?,price=?,stock=?,image_url=? WHERE id=?",(category_id,title,description,price,stock,image_url,product_id))
+            else:
+                c.execute("UPDATE products SET category_id=?,title=?,description=?,price=?,stock=? WHERE id=?",(category_id,title,description,price,stock,product_id))
+        return web.json_response({"ok":True,"product_id":product_id})
+    except (ValueError,TypeError) as exc:
+        return web.json_response({"message":str(exc) or "Проверь введённые данные."},status=400)
+    except Exception:
+        logging.exception("Could not update product")
+        return web.json_response({"message":"Не удалось сохранить изменения товара."},status=500)
+
 async def api_create_product(req):
     uid=verified_user(req)
     if uid is None:
@@ -657,6 +695,7 @@ async def webserver():
     app.router.add_post("/api/admin/catalogs",api_create_catalog)
     app.router.add_post("/api/admin/categories",api_create_category)
     app.router.add_post("/api/admin/products",api_create_product)
+    app.router.add_post("/api/admin/products/update",api_update_product)
     app.router.add_post("/api/admin/upload-image",api_upload_product_image)
     app.router.add_post("/api/admin/upload-asset",api_upload_store_asset)
     app.router.add_post("/api/admin/theme",api_update_theme)
