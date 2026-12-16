@@ -456,36 +456,36 @@ async def api_upload_store_asset(req):
         return web.json_response({"message":"Недостаточно прав."},status=403)
     reader=await req.multipart()
     fields={}
+    image_raw=None
+    image_type=""
     while True:
         field=await reader.next()
         if field is None: break
         if field.name=="image":
-            fields["image"]=field
+            image_type=field.headers.get("Content-Type","").split(";")[0].lower()
+            image_raw=await field.read(decode=False)
         else:
             fields[field.name]=await field.text()
-    field=fields.get("image")
-    if field is None:
-        return web.json_response({"message":"Прикрепи изображение."},status=400)
-    content_type=field.headers.get("Content-Type","").split(";")[0].lower()
     extensions={"image/jpeg":".jpg","image/png":".png","image/webp":".webp","image/gif":".gif"}
-    if content_type not in extensions:
+    if image_raw is None:
+        return web.json_response({"message":"Прикрепи изображение."},status=400)
+    if image_type not in extensions:
         return web.json_response({"message":"Поддерживаются JPG, PNG, WEBP и GIF."},status=400)
-    raw=await field.read(decode=False)
-    if len(raw)>MAX_IMAGE_SIZE:
+    if len(image_raw)>MAX_IMAGE_SIZE:
         return web.json_response({"message":"Максимальный размер файла — 5 МБ."},status=413)
-    valid=(content_type=="image/jpeg" and raw.startswith(bytes.fromhex("ffd8ff"))) or (content_type=="image/png" and raw.startswith(bytes.fromhex("89504e470d0a1a0a"))) or (content_type=="image/webp" and len(raw)>=12 and raw[:4]==b"RIFF" and raw[8:12]==b"WEBP") or (content_type=="image/gif" and raw.startswith((b"GIF87a",b"GIF89a")))
-    if not raw or not valid:
+    valid=(image_type=="image/jpeg" and image_raw.startswith(bytes.fromhex("ffd8ff"))) or (image_type=="image/png" and image_raw.startswith(bytes.fromhex("89504e470d0a1a0a"))) or (image_type=="image/webp" and len(image_raw)>=12 and image_raw[:4]==b"RIFF" and image_raw[8:12]==b"WEBP") or (image_type=="image/gif" and image_raw.startswith((b"GIF87a",b"GIF89a")))
+    if not valid:
         return web.json_response({"message":"Файл не похож на изображение выбранного формата."},status=400)
     target=str(fields.get("target",""))
     entity_id=str(fields.get("id",""))
-    filename=uuid.uuid4().hex+extensions[content_type]
-    (ASSET_DIR/filename).write_bytes(raw)
+    filename=uuid.uuid4().hex+extensions[image_type]
+    (ASSET_DIR/filename).write_bytes(image_raw)
     image_url="/media-assets/"+filename
     with db() as c:
         if target in ("logo","banner"):
             c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",("store_"+target,image_url))
-        elif target in ("catalog","category","product") and entity_id.isdigit():
-            table={"catalog":"catalogs","category":"categories","product":"products"}[target]
+        elif target in ("catalog","category") and entity_id.isdigit():
+            table={"catalog":"catalogs","category":"categories"}[target]
             cur=c.execute(f"UPDATE {table} SET image_url=? WHERE id=?",(image_url,int(entity_id)))
             if cur.rowcount==0:
                 return web.json_response({"message":"Элемент не найден."},status=404)
