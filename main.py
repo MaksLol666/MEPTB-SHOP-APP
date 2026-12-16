@@ -1,4 +1,4 @@
-import asyncio, hashlib, hmac, json, os, sqlite3, time, math, aiohttp, xml.etree.ElementTree as ET
+import asyncio, hashlib, hmac, json, os, sqlite3, time, math, logging, uuid, aiohttp, xml.etree.ElementTree as ET
 from pathlib import Path
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, quote
@@ -14,6 +14,9 @@ ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","").strip()
 PORT=int(os.getenv("WEB_SERVER_PORT","8080"))
 RATE_REFRESH_SECONDS=6*60*60
+DATA_DIR=Path('db')
+IMAGE_DIR=DATA_DIR/'product_images'
+MAX_IMAGE_SIZE=5*1024*1024
 bot=Bot(TOKEN)
 dp=Dispatcher()
 
@@ -24,6 +27,7 @@ def db():
     return c
 
 def init():
+    IMAGE_DIR.mkdir(parents=True,exist_ok=True)
     with db() as c:
         c.executescript("""
         CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT,name TEXT,banned INTEGER DEFAULT 0);
@@ -341,6 +345,35 @@ async def api_catalog(req):
         st={r["key"]:r["value"] for r in c.execute("SELECT * FROM settings").fetchall()}
     return web.json_response({"catalogs":out,"is_admin":isadmin(uid),"pricing":{"commission_usd":float(st["fee"]),"usd_rub_rate":float(st["rate"]),"rate_updated_at":st.get("rate_updated_at",""),"rate_date":st.get("rate_date",""),"rate_source":st.get("rate_source","CBR")}})
 
+async def api_upload_product_image(req):
+    uid=verified_user(req)
+    if uid is None:
+        return web.json_response({'message':'Не удалось проверить Telegram.'},status=401)
+    if not isadmin(uid):
+        return web.json_response({'message':'Недостаточно прав.'},status=403)
+    reader=await req.multipart()
+    field=await reader.next()
+    if field is None or field.name!='image':
+        return web.json_response({'message':'Прикрепи файл изображения.'},status=400)
+    content_type=field.headers.get('Content-Type','').split(';')[0].lower()
+    extensions={'image/jpeg':'.jpg','image/png':'.png','image/webp':'.webp','image/gif':'.gif'}
+    if content_type not in extensions:
+        return web.json_response({'message':'Поддерживаются JPG, PNG, WEBP и GIF.'},status=400)
+    data=bytearray()
+    while True:
+        chunk=await field.read_chunk(size=65536)
+        if not chunk: break
+        data.extend(chunk)
+        if len(data)>MAX_IMAGE_SIZE:
+            return web.json_response({'message':'Файл слишком большой. Максимум 5 МБ.'},status=413)
+    raw=bytes(data)
+    valid=(content_type=='image/jpeg' and raw.startswith(bytes.fromhex('ffd8ff'))) or (content_type=='image/png' and raw.startswith(bytes.fromhex('89504e470d0a1a0a'))) or (content_type=='image/webp' and len(raw)>=12 and raw[:4]==b'RIFF' and raw[8:12]==b'WEBP') or (content_type=='image/gif' and raw.startswith((b'GIF87a',b'GIF89a')))
+    if not raw or not valid:
+        return web.json_response({'message':'Файл не похож на выбранный формат изображения.'},status=400)
+    filename=uuid.uuid4().hex+extensions[content_type]
+    (IMAGE_DIR/filename).write_bytes(raw)
+    return web.json_response({'ok':True,'image_url':'/media/'+filename})
+
 async def api_create_product(req):
     uid=verified_user(req)
     if uid is None:
@@ -363,8 +396,8 @@ async def api_create_product(req):
             raise ValueError("Цена должна быть неотрицательным числом.")
         if stock<0:
             raise ValueError("Остаток не может быть отрицательным.")
-        if image_url and (not image_url.startswith("https://") or len(image_url)>1000):
-            raise ValueError("Ссылка на изображение должна начинаться с https://.")
+        if image_url and (len(image_url)>1000 or not (image_url.startswith('https://') or (image_url.startswith('/media/') and Path(image_url).name==image_url.removeprefix('/media/')))):
+            raise ValueError('Изображение должно быть загружено в магазин или иметь HTTPS-ссылку.')
         with db() as c:
             exists=c.execute("SELECT id FROM categories WHERE id=?",(category_id,)).fetchone()
             if not exists:
@@ -414,9 +447,11 @@ async def health(req):
     return web.json_response({"ok":True})
 
 async def webserver():
-    app=web.Application(client_max_size=1024*1024)
+    app=web.Application(client_max_size=MAX_IMAGE_SIZE+1024*1024)
     app.router.add_get("/api/catalog",api_catalog)
     app.router.add_post("/api/admin/products",api_create_product)
+    app.router.add_post("/api/admin/upload-image",api_upload_product_image)
+    app.router.add_static("/media/",str(IMAGE_DIR.resolve()),show_index=False)
     app.router.add_get("/health",health)
     app.router.add_static("/",str(Path("webapp").resolve()),show_index=True)
     runner=web.AppRunner(app)
