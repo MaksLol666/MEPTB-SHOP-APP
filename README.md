@@ -22,6 +22,7 @@ The process starts the Telegram polling bot and an aiohttp web/API server on `WE
 
 ## Admin commands
 - `/id` — show Telegram ID
+- `/list` — list catalog/category/product IDs
 - `/addcatalog Name | 🎮`
 - `/addcategory CATALOG_ID | Name | 📁`
 - `/addproduct CATEGORY_ID | Name | price_RUB | stock | description`
