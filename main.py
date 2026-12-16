@@ -484,8 +484,8 @@ async def api_upload_store_asset(req):
     with db() as c:
         if target in ("logo","banner"):
             c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",("store_"+target,image_url))
-        elif target in ("catalog","category") and entity_id.isdigit():
-            table={"catalog":"catalogs","category":"categories"}[target]
+        elif target in ("catalog","category","product") and entity_id.isdigit():
+            table={"catalog":"catalogs","category":"categories","product":"products"}[target]
             cur=c.execute(f"UPDATE {table} SET image_url=? WHERE id=?",(image_url,int(entity_id)))
             if cur.rowcount==0:
                 return web.json_response({"message":"Элемент не найден."},status=404)
