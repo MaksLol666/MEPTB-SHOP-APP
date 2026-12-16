@@ -11,7 +11,7 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKe
 load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
-URL=os.getenv("WEBAPP_URL","").strip()
+URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
 APP_VERSION="20261216-3"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
@@ -516,6 +516,9 @@ async def no_cache(req,handler):
     response.headers["Expires"]="0"
     return response
 
+async def index_page(req):
+    return web.FileResponse(Path("webapp/index.html").resolve(),headers={"Cache-Control":"no-store, no-cache, must-revalidate, max-age=0","Pragma":"no-cache","Expires":"0"})
+
 async def health(req):
     return web.json_response({"ok":True})
 
@@ -526,6 +529,7 @@ async def webserver():
     app.router.add_post("/api/admin/upload-image",api_upload_product_image)
     app.router.add_static("/media/",str(IMAGE_DIR.resolve()),show_index=False)
     app.router.add_get("/health",health)
+    app.router.add_get("/",index_page)
     app.router.add_static("/",str(Path("webapp").resolve()),show_index=True)
     logging.info("Mini App web server listening on 0.0.0.0:%s; public URL=%s",PORT,URL)
     runner=web.AppRunner(app)
