@@ -12,7 +12,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","").strip()
-APP_VERSION="20261216-2"
+APP_VERSION="20261216-3"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -508,6 +508,7 @@ async def rate_updater():
             logging.exception("Could not refresh USD/RUB rate; keeping last saved rate")
         await asyncio.sleep(RATE_REFRESH_SECONDS)
 
+@web.middleware
 async def no_cache(req,handler):
     response=await handler(req)
     response.headers["Cache-Control"]="no-store, no-cache, must-revalidate, max-age=0"
