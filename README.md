@@ -7,7 +7,7 @@ Polling Telegram bot + Telegram Mini App backed by one SQLite database.
 - Catalogs, categories and products shared with the Mini App API.
 - Product stock value 0 means unlimited.
 - Admin commands: create catalog/category/product, hide product, ban/unban, set commission and exchange rate.
-- Basic support ticket forwarding and admin reply command.
+- Support ticket forwarding for text and media, with admin replies by replying directly to a forwarded customer message.
 - Responsive dark purple Mini App.
 - Telegram WebApp initData HMAC validation on the API.
 
@@ -18,7 +18,7 @@ Polling Telegram bot + Telegram Mini App backed by one SQLite database.
 4. Set `BOT_TOKEN`, `ADMIN_ID`, and the public HTTPS `WEBAPP_URL`.
 5. Run `python main.py`.
 
-The process starts the Telegram polling bot and an aiohttp web/API server on `WEB_SERVER_PORT`. Configure your hosting/proxy so the Mini App HTTPS URL reaches this server and serves `webapp/index.html`.
+The process starts the Telegram polling bot and an aiohttp web/API server. The server uses the hosting-provided `PORT` environment variable when present, otherwise `WEB_SERVER_PORT` (default `3000`). Configure your hosting/proxy so the public HTTPS Mini App URL reaches this port and serves `webapp/index.html`. A bot process alone does not make the Mini App publicly reachable unless the host exposes this HTTP port.
 
 ## Admin commands
 - `/id` — show Telegram ID
@@ -30,7 +30,7 @@ The process starts the Telegram polling bot and an aiohttp web/API server on `WE
 - `/ban USER_ID`, `/unban USER_ID`
 - `/setrate USD_RUB`
 - `/setcommission USD`
-- `/reply USER_ID message`
+- `/reply USER_ID message` — legacy text-only support reply\n- `/closeticket USER_ID` — close the user’s open support ticket\n- `/admin` — show the admin command guide
 
 The initial Brawl Stars and OpenAI catalogs are seeded automatically. Their categories/products can be added from the admin commands.
 
