@@ -93,7 +93,7 @@ async def reply(m):
  a=(m.text or "").split(maxsplit=2)
  if len(a)<3 or not a[1].isdigit(): return await m.answer("Формат: /reply USER_ID текст")
  await bot.send_message(int(a[1]),"💬 Ответ поддержки:\n"+a[2]); await m.answer("Отправлено.")
-@dp.message()
+@dp.message(F.text & ~F.text.startswith("/"))
 async def inbox(m):
  if not m.from_user or not m.text or m.text.startswith("/"): return
  touch(m.from_user)
