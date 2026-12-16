@@ -167,44 +167,6 @@ async def reply(m):
     except Exception as e:
         await m.answer(f"Не удалось отправить ответ: {e}")
 
-@dp.message()
-async def support_messages(m):
-    if not m.from_user:
-        return
-    if isadmin(m.from_user.id):
-        if not m.reply_to_message:
-            return
-        with db() as c:
-            row=c.execute("SELECT t.user_id,t.id FROM ticket_messages tm JOIN tickets t ON t.id=tm.ticket_id WHERE tm.admin_message_id=? AND t.status='open'",(m.reply_to_message.message_id,)).fetchone()
-        if not row:
-            return
-        try:
-            await bot.copy_message(chat_id=row["user_id"],from_chat_id=m.chat.id,message_id=m.message_id)
-            await m.reply("✅ Ответ отправлен покупателю.")
-        except Exception:
-            logging.exception("Could not send admin support reply")
-            await m.reply("Не удалось отправить сообщение покупателю. Проверь, не заблокировал ли он бота.")
-        return
-    if m.text and m.text.startswith("/"):
-        return
-    touch(m.from_user)
-    if blocked(m.from_user.id):
-        return
-    with db() as c:
-        t=c.execute("SELECT id FROM tickets WHERE user_id=? AND status='open' ORDER BY id DESC LIMIT 1",(m.from_user.id,)).fetchone()
-    if not t:
-        return await m.answer("Чтобы написать сотруднику магазина, нажми кнопку «Поддержка» в главном меню.")
-    if not ADMIN:
-        return await m.answer("Поддержка временно недоступна. Попробуй позже.")
-    try:
-        header=await bot.send_message(ADMIN,f"📩 Обращение #{t[0]} · {m.from_user.full_name} · ID {m.from_user.id}")
-        copied=await bot.copy_message(chat_id=ADMIN,from_chat_id=m.chat.id,message_id=m.message_id,reply_to_message_id=header.message_id)
-        with db() as c:
-            c.execute("INSERT OR IGNORE INTO ticket_messages(ticket_id,admin_message_id,user_message_id) VALUES(?,?,?)",(t[0],copied.message_id,m.message_id))
-    except Exception:
-        logging.exception("Could not forward support message")
-        await m.answer("Не удалось доставить сообщение сотруднику. Попробуй ещё раз.")
-
 @dp.message(Command("closeticket"))
 async def close_ticket(m):
     if not isadmin(m.from_user.id): return
@@ -359,6 +321,44 @@ async def setfee(m):
     with db() as c:
         c.execute("UPDATE settings SET value=? WHERE key='fee'",(str(v),))
     await m.answer(f"Комиссия установлена: {v:.2f} USD.")
+
+@dp.message()
+async def support_messages(m):
+    if not m.from_user:
+        return
+    if isadmin(m.from_user.id):
+        if not m.reply_to_message:
+            return
+        with db() as c:
+            row=c.execute("SELECT t.user_id,t.id FROM ticket_messages tm JOIN tickets t ON t.id=tm.ticket_id WHERE tm.admin_message_id=? AND t.status='open'",(m.reply_to_message.message_id,)).fetchone()
+        if not row:
+            return
+        try:
+            await bot.copy_message(chat_id=row["user_id"],from_chat_id=m.chat.id,message_id=m.message_id)
+            await m.reply("✅ Ответ отправлен покупателю.")
+        except Exception:
+            logging.exception("Could not send admin support reply")
+            await m.reply("Не удалось отправить сообщение покупателю. Проверь, не заблокировал ли он бота.")
+        return
+    if m.text and m.text.startswith("/"):
+        return
+    touch(m.from_user)
+    if blocked(m.from_user.id):
+        return
+    with db() as c:
+        t=c.execute("SELECT id FROM tickets WHERE user_id=? AND status='open' ORDER BY id DESC LIMIT 1",(m.from_user.id,)).fetchone()
+    if not t:
+        return await m.answer("Чтобы написать сотруднику магазина, нажми кнопку «Поддержка» в главном меню.")
+    if not ADMIN:
+        return await m.answer("Поддержка временно недоступна. Попробуй позже.")
+    try:
+        header=await bot.send_message(ADMIN,f"📩 Обращение #{t[0]} · {m.from_user.full_name} · ID {m.from_user.id}")
+        copied=await bot.copy_message(chat_id=ADMIN,from_chat_id=m.chat.id,message_id=m.message_id,reply_to_message_id=header.message_id)
+        with db() as c:
+            c.execute("INSERT OR IGNORE INTO ticket_messages(ticket_id,admin_message_id,user_message_id) VALUES(?,?,?)",(t[0],copied.message_id,m.message_id))
+    except Exception:
+        logging.exception("Could not forward support message")
+        await m.answer("Не удалось доставить сообщение сотруднику. Попробуй ещё раз.")
 
 def verify(raw):
     try:
