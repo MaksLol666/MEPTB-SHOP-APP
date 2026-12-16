@@ -18,6 +18,7 @@ PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
 DATA_DIR=Path('db')
 IMAGE_DIR=DATA_DIR/'product_images'
+ASSET_DIR=DATA_DIR/'store_assets'
 MAX_IMAGE_SIZE=5*1024*1024
 bot=Bot(TOKEN)
 dp=Dispatcher()
@@ -30,6 +31,7 @@ def db():
 
 def init():
     IMAGE_DIR.mkdir(parents=True,exist_ok=True)
+    ASSET_DIR.mkdir(parents=True,exist_ok=True)
     with db() as c:
         c.executescript("""
         CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT,name TEXT,banned INTEGER DEFAULT 0);
@@ -45,6 +47,13 @@ def init():
         c.execute("INSERT OR IGNORE INTO settings VALUES('rate_updated_at','')")
         c.execute("INSERT OR IGNORE INTO settings VALUES('rate_date','')")
         c.execute("INSERT OR IGNORE INTO settings VALUES('rate_source','CBR')")
+        c.execute("INSERT OR IGNORE INTO settings VALUES('welcome_text','👋 Добро пожаловать в MËPTB Shop! Выбирай игру и нужный товар.')")
+        c.execute("INSERT OR IGNORE INTO settings VALUES('store_logo','')")
+        c.execute("INSERT OR IGNORE INTO settings VALUES('store_banner','')")
+        for table in ('catalogs','categories'):
+            cols={row[1] for row in c.execute(f"PRAGMA table_info({table})").fetchall()}
+            if 'image_url' not in cols:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN image_url TEXT DEFAULT ''")
         if not c.execute("SELECT id FROM catalogs LIMIT 1").fetchone():
             c.execute("INSERT INTO catalogs(title,emoji) VALUES('Brawl Stars','🎮'),('OpenAI','🤖')")
 
@@ -402,13 +411,13 @@ async def api_catalog(req):
     with db() as c:
         out=[]
         for x in c.execute("SELECT * FROM catalogs ORDER BY id").fetchall():
-            z={"id":x["id"],"title":x["title"],"emoji":x["emoji"],"categories":[]}
+            z={"id":x["id"],"title":x["title"],"emoji":x["emoji"],"image_url":x["image_url"] or "","categories":[]}
             for y in c.execute("SELECT * FROM categories WHERE catalog_id=? ORDER BY id",(x["id"],)).fetchall():
                 ps=[dict(p) for p in c.execute("SELECT id,title,description,price,stock,image_url FROM products WHERE category_id=? AND active=1 ORDER BY id",(y["id"],)).fetchall()]
-                z["categories"].append({"id":y["id"],"title":y["title"],"emoji":y["emoji"],"products":ps})
+                z["categories"].append({"id":y["id"],"title":y["title"],"emoji":y["emoji"],"image_url":y["image_url"] or "","products":ps})
             out.append(z)
         st={r["key"]:r["value"] for r in c.execute("SELECT * FROM settings").fetchall()}
-    return web.json_response({"catalogs":out,"is_admin":isadmin(uid),"pricing":{"commission_usd":float(st["fee"]),"usd_rub_rate":float(st["rate"]),"rate_updated_at":st.get("rate_updated_at",""),"rate_date":st.get("rate_date",""),"rate_source":st.get("rate_source","CBR")}})
+    return web.json_response({"catalogs":out,"is_admin":isadmin(uid),"theme":{"welcome_text":st.get("welcome_text",""),"store_logo":st.get("store_logo",""),"store_banner":st.get("store_banner","")},"pricing":{"commission_usd":float(st["fee"]),"usd_rub_rate":float(st["rate"]),"rate_updated_at":st.get("rate_updated_at",""),"rate_date":st.get("rate_date",""),"rate_source":st.get("rate_source","CBR")}})
 
 async def api_upload_product_image(req):
     uid=verified_user(req)
@@ -438,6 +447,68 @@ async def api_upload_product_image(req):
     filename=uuid.uuid4().hex+extensions[content_type]
     (IMAGE_DIR/filename).write_bytes(raw)
     return web.json_response({'ok':True,'image_url':'/media/'+filename})
+
+async def api_upload_store_asset(req):
+    uid=verified_user(req)
+    if uid is None:
+        return web.json_response({"message":"Не удалось проверить Telegram."},status=401)
+    if not isadmin(uid):
+        return web.json_response({"message":"Недостаточно прав."},status=403)
+    reader=await req.multipart()
+    fields={}
+    while True:
+        field=await reader.next()
+        if field is None: break
+        if field.name=="image":
+            fields["image"]=field
+        else:
+            fields[field.name]=await field.text()
+    field=fields.get("image")
+    if field is None:
+        return web.json_response({"message":"Прикрепи изображение."},status=400)
+    content_type=field.headers.get("Content-Type","").split(";")[0].lower()
+    extensions={"image/jpeg":".jpg","image/png":".png","image/webp":".webp","image/gif":".gif"}
+    if content_type not in extensions:
+        return web.json_response({"message":"Поддерживаются JPG, PNG, WEBP и GIF."},status=400)
+    raw=await field.read(decode=False)
+    if len(raw)>MAX_IMAGE_SIZE:
+        return web.json_response({"message":"Максимальный размер файла — 5 МБ."},status=413)
+    valid=(content_type=="image/jpeg" and raw.startswith(bytes.fromhex("ffd8ff"))) or (content_type=="image/png" and raw.startswith(bytes.fromhex("89504e470d0a1a0a"))) or (content_type=="image/webp" and len(raw)>=12 and raw[:4]==b"RIFF" and raw[8:12]==b"WEBP") or (content_type=="image/gif" and raw.startswith((b"GIF87a",b"GIF89a")))
+    if not raw or not valid:
+        return web.json_response({"message":"Файл не похож на изображение выбранного формата."},status=400)
+    target=str(fields.get("target",""))
+    entity_id=str(fields.get("id",""))
+    filename=uuid.uuid4().hex+extensions[content_type]
+    (ASSET_DIR/filename).write_bytes(raw)
+    image_url="/media-assets/"+filename
+    with db() as c:
+        if target in ("logo","banner"):
+            c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",("store_"+target,image_url))
+        elif target in ("catalog","category","product") and entity_id.isdigit():
+            table={"catalog":"catalogs","category":"categories","product":"products"}[target]
+            cur=c.execute(f"UPDATE {table} SET image_url=? WHERE id=?",(image_url,int(entity_id)))
+            if cur.rowcount==0:
+                return web.json_response({"message":"Элемент не найден."},status=404)
+        else:
+            return web.json_response({"message":"Неизвестный тип изображения или ID."},status=400)
+    return web.json_response({"ok":True,"image_url":image_url})
+
+async def api_update_theme(req):
+    uid=verified_user(req)
+    if uid is None:
+        return web.json_response({"message":"Не удалось проверить Telegram."},status=401)
+    if not isadmin(uid):
+        return web.json_response({"message":"Недостаточно прав."},status=403)
+    try:
+        body=await req.json()
+        welcome=str(body.get("welcome_text","")).strip()
+        if len(welcome)>500:
+            return web.json_response({"message":"Текст приветствия — максимум 500 символов."},status=400)
+        with db() as c:
+            c.execute("INSERT INTO settings(key,value) VALUES('welcome_text',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(welcome,))
+        return web.json_response({"ok":True})
+    except Exception:
+        return web.json_response({"message":"Не удалось сохранить оформление."},status=400)
 
 async def api_create_product(req):
     uid=verified_user(req)
@@ -527,6 +598,9 @@ async def webserver():
     app.router.add_get("/api/catalog",api_catalog)
     app.router.add_post("/api/admin/products",api_create_product)
     app.router.add_post("/api/admin/upload-image",api_upload_product_image)
+    app.router.add_post("/api/admin/upload-asset",api_upload_store_asset)
+    app.router.add_post("/api/admin/theme",api_update_theme)
+    app.router.add_static("/media-assets/",str(ASSET_DIR.resolve()),show_index=False)
     app.router.add_static("/media/",str(IMAGE_DIR.resolve()),show_index=False)
     app.router.add_get("/health",health)
     app.router.add_get("/",index_page)
