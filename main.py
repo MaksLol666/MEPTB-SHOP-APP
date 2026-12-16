@@ -1,9 +1,10 @@
-import asyncio, hashlib, hmac, json, os, sqlite3, time, math, logging, uuid, aiohttp, xml.etree.ElementTree as ET
+import asyncio, hashlib, hmac, json, os, sqlite3, time, math, logging, uuid, io, aiohttp, xml.etree.ElementTree as ET
 from pathlib import Path
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, quote
 from dotenv import load_dotenv
 from aiohttp import web
+from PIL import Image, ImageOps
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo, MenuButtonWebApp
@@ -12,16 +13,38 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261216-4"
+APP_VERSION="20261216-5"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
 DATA_DIR=Path('db')
 IMAGE_DIR=DATA_DIR/'product_images'
 ASSET_DIR=DATA_DIR/'store_assets'
-MAX_IMAGE_SIZE=5*1024*1024
+MAX_IMAGE_SIZE=15*1024*1024
+MAX_IMAGE_OUTPUT=5*1024*1024
+IMAGE_MAX_SIDE=1800
 bot=Bot(TOKEN)
 dp=Dispatcher()
+
+def compress_image(raw):
+    """Normalize uploaded images to optimized WebP while preserving aspect ratio."""
+    try:
+        with Image.open(io.BytesIO(raw)) as source:
+            source.seek(0)
+            image=ImageOps.exif_transpose(source)
+            if image.mode not in ("RGB","RGBA"):
+                image=image.convert("RGBA" if "A" in image.getbands() else "RGB")
+            image.thumbnail((IMAGE_MAX_SIDE,IMAGE_MAX_SIDE),Image.Resampling.LANCZOS)
+            output=io.BytesIO()
+            image.save(output,format="WEBP",quality=88,method=6)
+            result=output.getvalue()
+            if len(result)>MAX_IMAGE_OUTPUT:
+                output=io.BytesIO()
+                image.save(output,format="WEBP",quality=82,method=6)
+                result=output.getvalue()
+            return result
+    except Exception as exc:
+        raise ValueError("Не удалось обработать изображение. Попробуй JPG, PNG или WEBP.") from exc
 
 def db():
     c=sqlite3.connect("meptb_shop.db")
@@ -422,31 +445,23 @@ async def api_catalog(req):
 async def api_upload_product_image(req):
     uid=verified_user(req)
     if uid is None:
-        return web.json_response({'message':'Не удалось проверить Telegram.'},status=401)
+        return web.json_response({"message":"Не удалось проверить Telegram."},status=401)
     if not isadmin(uid):
-        return web.json_response({'message':'Недостаточно прав.'},status=403)
+        return web.json_response({"message":"Недостаточно прав."},status=403)
     reader=await req.multipart()
     field=await reader.next()
-    if field is None or field.name!='image':
-        return web.json_response({'message':'Прикрепи файл изображения.'},status=400)
-    content_type=field.headers.get('Content-Type','').split(';')[0].lower()
-    extensions={'image/jpeg':'.jpg','image/png':'.png','image/webp':'.webp','image/gif':'.gif'}
-    if content_type not in extensions:
-        return web.json_response({'message':'Поддерживаются JPG, PNG, WEBP и GIF.'},status=400)
-    data=bytearray()
-    while True:
-        chunk=await field.read_chunk(size=65536)
-        if not chunk: break
-        data.extend(chunk)
-        if len(data)>MAX_IMAGE_SIZE:
-            return web.json_response({'message':'Файл слишком большой. Максимум 5 МБ.'},status=413)
-    raw=bytes(data)
-    valid=(content_type=='image/jpeg' and raw.startswith(bytes.fromhex('ffd8ff'))) or (content_type=='image/png' and raw.startswith(bytes.fromhex('89504e470d0a1a0a'))) or (content_type=='image/webp' and len(raw)>=12 and raw[:4]==b'RIFF' and raw[8:12]==b'WEBP') or (content_type=='image/gif' and raw.startswith((b'GIF87a',b'GIF89a')))
-    if not raw or not valid:
-        return web.json_response({'message':'Файл не похож на выбранный формат изображения.'},status=400)
-    filename=uuid.uuid4().hex+extensions[content_type]
-    (IMAGE_DIR/filename).write_bytes(raw)
-    return web.json_response({'ok':True,'image_url':'/media/'+filename})
+    if field is None or field.name!="image":
+        return web.json_response({"message":"Прикрепи изображение."},status=400)
+    raw=await field.read(decode=False)
+    if len(raw)>MAX_IMAGE_SIZE:
+        return web.json_response({"message":"Исходное изображение слишком большое (максимум 15 МБ)."},status=413)
+    try:
+        optimized=compress_image(raw)
+    except ValueError as exc:
+        return web.json_response({"message":str(exc)},status=400)
+    filename=uuid.uuid4().hex+".webp"
+    (IMAGE_DIR/filename).write_bytes(optimized)
+    return web.json_response({"ok":True,"image_url":"/media/"+filename,"size":len(optimized)})
 
 async def api_upload_store_asset(req):
     uid=verified_user(req)
@@ -456,31 +471,29 @@ async def api_upload_store_asset(req):
         return web.json_response({"message":"Недостаточно прав."},status=403)
     reader=await req.multipart()
     fields={}
-    image_raw=None
-    image_type=""
+    raw=None
     while True:
         field=await reader.next()
         if field is None: break
         if field.name=="image":
-            image_type=field.headers.get("Content-Type","").split(";")[0].lower()
-            image_raw=await field.read(decode=False)
+            raw=await field.read(decode=False)
         else:
             fields[field.name]=await field.text()
-    extensions={"image/jpeg":".jpg","image/png":".png","image/webp":".webp","image/gif":".gif"}
-    if image_raw is None:
+    if raw is None:
         return web.json_response({"message":"Прикрепи изображение."},status=400)
-    if image_type not in extensions:
-        return web.json_response({"message":"Поддерживаются JPG, PNG, WEBP и GIF."},status=400)
-    if len(image_raw)>MAX_IMAGE_SIZE:
-        return web.json_response({"message":"Максимальный размер файла — 5 МБ."},status=413)
-    valid=(image_type=="image/jpeg" and image_raw.startswith(bytes.fromhex("ffd8ff"))) or (image_type=="image/png" and image_raw.startswith(bytes.fromhex("89504e470d0a1a0a"))) or (image_type=="image/webp" and len(image_raw)>=12 and image_raw[:4]==b"RIFF" and image_raw[8:12]==b"WEBP") or (image_type=="image/gif" and image_raw.startswith((b"GIF87a",b"GIF89a")))
-    if not valid:
-        return web.json_response({"message":"Файл не похож на изображение выбранного формата."},status=400)
+    if len(raw)>MAX_IMAGE_SIZE:
+        return web.json_response({"message":"Исходное изображение слишком большое (максимум 15 МБ)."},status=413)
+    try:
+        optimized=compress_image(raw)
+    except ValueError as exc:
+        return web.json_response({"message":str(exc)},status=400)
     target=str(fields.get("target",""))
     entity_id=str(fields.get("id",""))
-    filename=uuid.uuid4().hex+extensions[image_type]
-    (ASSET_DIR/filename).write_bytes(image_raw)
-    image_url="/media-assets/"+filename
+    filename=uuid.uuid4().hex+".webp"
+    image_dir=IMAGE_DIR if target=="product" else ASSET_DIR
+    image_dir.mkdir(parents=True,exist_ok=True)
+    (image_dir/filename).write_bytes(optimized)
+    image_url=("/media/" if target=="product" else "/media-assets/")+filename
     with db() as c:
         if target in ("logo","banner"):
             c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",("store_"+target,image_url))
@@ -491,7 +504,7 @@ async def api_upload_store_asset(req):
                 return web.json_response({"message":"Элемент не найден."},status=404)
         else:
             return web.json_response({"message":"Неизвестный тип изображения или ID."},status=400)
-    return web.json_response({"ok":True,"image_url":image_url})
+    return web.json_response({"ok":True,"image_url":image_url,"size":len(optimized)})
 
 async def api_update_theme(req):
     uid=verified_user(req)
@@ -509,6 +522,51 @@ async def api_update_theme(req):
         return web.json_response({"ok":True})
     except Exception:
         return web.json_response({"message":"Не удалось сохранить оформление."},status=400)
+
+async def api_create_catalog(req):
+    uid=verified_user(req)
+    if uid is None: return web.json_response({"message":"Не удалось проверить Telegram."},status=401)
+    if not isadmin(uid): return web.json_response({"message":"Недостаточно прав."},status=403)
+    try:
+        body=await req.json()
+        title=str(body.get("title","")).strip()
+        emoji=str(body.get("emoji","🎮")).strip() or "🎮"
+        if not 1<=len(title)<=60: raise ValueError("Название каталога: от 1 до 60 символов.")
+        if len(emoji)>16: raise ValueError("Слишком длинный значок.")
+        with db() as c:
+            cur=c.execute("INSERT INTO catalogs(title,emoji) VALUES(?,?)",(title,emoji))
+            catalog_id=cur.lastrowid
+        return web.json_response({"ok":True,"catalog_id":catalog_id})
+    except sqlite3.IntegrityError:
+        return web.json_response({"message":"Каталог с таким названием уже существует."},status=409)
+    except (ValueError,TypeError) as exc:
+        return web.json_response({"message":str(exc)},status=400)
+    except Exception:
+        logging.exception("Could not create catalog")
+        return web.json_response({"message":"Не удалось создать каталог."},status=500)
+
+async def api_create_category(req):
+    uid=verified_user(req)
+    if uid is None: return web.json_response({"message":"Не удалось проверить Telegram."},status=401)
+    if not isadmin(uid): return web.json_response({"message":"Недостаточно прав."},status=403)
+    try:
+        body=await req.json()
+        catalog_id=int(body.get("catalog_id",0))
+        title=str(body.get("title","")).strip()
+        emoji=str(body.get("emoji","📁")).strip() or "📁"
+        if not 1<=len(title)<=60: raise ValueError("Название категории: от 1 до 60 символов.")
+        if len(emoji)>16: raise ValueError("Слишком длинный значок.")
+        with db() as c:
+            if not c.execute("SELECT id FROM catalogs WHERE id=?",(catalog_id,)).fetchone():
+                return web.json_response({"message":"Сначала создай или выбери каталог."},status=400)
+            cur=c.execute("INSERT INTO categories(catalog_id,title,emoji) VALUES(?,?,?)",(catalog_id,title,emoji))
+            category_id=cur.lastrowid
+        return web.json_response({"ok":True,"category_id":category_id})
+    except (ValueError,TypeError) as exc:
+        return web.json_response({"message":str(exc)},status=400)
+    except Exception:
+        logging.exception("Could not create category")
+        return web.json_response({"message":"Не удалось создать категорию."},status=500)
 
 async def api_create_product(req):
     uid=verified_user(req)
@@ -596,6 +654,8 @@ async def health(req):
 async def webserver():
     app=web.Application(client_max_size=MAX_IMAGE_SIZE+1024*1024,middlewares=[no_cache])
     app.router.add_get("/api/catalog",api_catalog)
+    app.router.add_post("/api/admin/catalogs",api_create_catalog)
+    app.router.add_post("/api/admin/categories",api_create_category)
     app.router.add_post("/api/admin/products",api_create_product)
     app.router.add_post("/api/admin/upload-image",api_upload_product_image)
     app.router.add_post("/api/admin/upload-asset",api_upload_store_asset)
