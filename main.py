@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 from aiohttp import web
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
-from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo, MenuButtonWebApp
 
 load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
@@ -530,7 +530,7 @@ async def main():
     runner=await webserver()
     if URL.startswith("https://") and "YOUR-DOMAIN" not in URL:
         try:
-            await bot.set_chat_menu_button(menu_button=__import__("aiogram.types",fromlist=["MenuButtonWebApp"]).MenuButtonWebApp(text="Открыть магазин",web_app=WebAppInfo(url=URL)))
+            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Открыть магазин",web_app=WebAppInfo(url=URL)))
         except Exception:
             logging.exception("Could not configure Telegram Mini App menu button")
     else:
