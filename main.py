@@ -74,6 +74,13 @@ async def start(m):
         return await m.answer("⛔ Доступ ограничен.")
     await m.answer("🖤 <b>MËPTB Shop</b>\nИгровые товары и цифровые услуги.",reply_markup=kb(m.from_user.id),parse_mode="HTML")
 
+@dp.message(Command("app"))
+async def open_app(m):
+    if not URL.startswith("https://") or "YOUR-DOMAIN" in URL:
+        return await m.answer("Mini App пока не настроен. Проверь WEBAPP_URL в переменных окружения: нужен публичный HTTPS-адрес.")
+    keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✨ Открыть MËPTB Shop",web_app=WebAppInfo(url=URL))]])
+    await m.answer("🖤 Нажми кнопку ниже, чтобы открыть магазин внутри Telegram.",reply_markup=keyboard)
+
 @dp.message(Command("id"))
 async def ident(m):
     await m.answer(f"Твой ID: <code>{m.from_user.id}</code>",parse_mode="HTML")
@@ -189,18 +196,18 @@ def args(m):
     a=(m.text or "").split(maxsplit=1)
     return [x.strip() for x in a[1].split("|")] if len(a)>1 else []
 
-async def show_admin_help(m):
-    if not isadmin(m.from_user.id): return
+async def show_admin_help(m, admin_id):
+    if not isadmin(admin_id): return
     await m.answer("🛠 <b>Панель управления MËPTB Shop</b>\n\n<b>КАТАЛОГ И ТОВАРЫ</b>\n/list — показать ID каталогов, категорий и товаров.\n/addcatalog Название | 🎮 — создать новый каталог.\n/addcategory ID_каталога | Название | 📁 — добавить категорию внутрь каталога.\n/addproduct ID_категории | Название | цена | остаток | описание — добавить товар текстом. Обычно удобнее создавать товары в Mini App.\n\nПорядок создания: /addcatalog → /list (узнать ID каталога) → /addcategory ID_каталога | Название → /list (узнать ID категории).\n/deleteproduct ID_товара — скрыть товар из магазина (не стирает его из базы).\n\n<b>ПОКУПАТЕЛИ</b>\n/ban ID_пользователя — закрыть пользователю доступ к магазину.\n/unban ID_пользователя — вернуть доступ.\n\n<b>ЦЕНЫ</b>\n/setcommission 0.90 — изменить комиссию в долларах.\n/setrate 90.50 — вручную задать USD/RUB до следующего успешного обновления от ЦБ.\n\n<b>ПОДДЕРЖКА</b>\nПокупатель нажимает «Поддержка» и пишет боту. Чтобы ответить, нажми «Ответить» на пересланном сообщении покупателя и отправь ответ.\n/closeticket ID_пользователя — закрыть обращение.\n/reply ID_пользователя текст — запасной способ отправить текстовый ответ.\n\nКоманды доступны только главному администратору (ADMIN_ID).",parse_mode="HTML")
 
 @dp.message(Command("admin"))
 async def admin_command(m):
-    await show_admin_help(m)
+    await show_admin_help(m,m.from_user.id)
 
 @dp.callback_query(F.data=="admin")
 async def panel(q):
     if not isadmin(q.from_user.id): return await q.answer("Нет доступа",show_alert=True)
-    await show_admin_help(q.message)
+    await show_admin_help(q.message,q.from_user.id)
     await q.answer()
 
 @dp.message(Command("addcatalog"))
@@ -510,7 +517,7 @@ async def webserver():
     app.router.add_static("/media/",str(IMAGE_DIR.resolve()),show_index=False)
     app.router.add_get("/health",health)
     app.router.add_static("/",str(Path("webapp").resolve()),show_index=True)
-    logging.info("Mini App web server listening on 0.0.0.0:%s",PORT)
+    logging.info("Mini App web server listening on 0.0.0.0:%s; public URL=%s",PORT,URL)
     runner=web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner,"0.0.0.0",PORT).start()
@@ -521,6 +528,13 @@ async def main():
         raise RuntimeError("Укажи BOT_TOKEN в .env")
     init()
     runner=await webserver()
+    if URL.startswith("https://") and "YOUR-DOMAIN" not in URL:
+        try:
+            await bot.set_chat_menu_button(menu_button=__import__("aiogram.types",fromlist=["MenuButtonWebApp"]).MenuButtonWebApp(text="Открыть магазин",web_app=WebAppInfo(url=URL)))
+        except Exception:
+            logging.exception("Could not configure Telegram Mini App menu button")
+    else:
+        logging.warning("WEBAPP_URL is not a public HTTPS URL: %r",URL)
     rate_task=asyncio.create_task(rate_updater())
     try:
         await dp.start_polling(bot)
