@@ -12,6 +12,8 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","").strip()
+APP_VERSION="20261216-2"
+APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
 DATA_DIR=Path('db')
@@ -61,7 +63,7 @@ def blocked(uid):
 def kb(uid):
     rows=[]
     if URL.startswith("https://") and "YOUR-DOMAIN" not in URL:
-        rows.append([InlineKeyboardButton(text="✨ Открыть Mini App",web_app=WebAppInfo(url=URL))])
+        rows.append([InlineKeyboardButton(text="✨ Открыть Mini App",web_app=WebAppInfo(url=APP_URL))])
     rows += [[InlineKeyboardButton(text="🛍 Каталог",callback_data="catalogs")],[InlineKeyboardButton(text="🎧 Поддержка",callback_data="support")]]
     if isadmin(uid):
         rows.append([InlineKeyboardButton(text="⚙️ Админ-панель",callback_data="admin")])
@@ -506,11 +508,18 @@ async def rate_updater():
             logging.exception("Could not refresh USD/RUB rate; keeping last saved rate")
         await asyncio.sleep(RATE_REFRESH_SECONDS)
 
+async def no_cache(req,handler):
+    response=await handler(req)
+    response.headers["Cache-Control"]="no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"]="no-cache"
+    response.headers["Expires"]="0"
+    return response
+
 async def health(req):
     return web.json_response({"ok":True})
 
 async def webserver():
-    app=web.Application(client_max_size=MAX_IMAGE_SIZE+1024*1024)
+    app=web.Application(client_max_size=MAX_IMAGE_SIZE+1024*1024,middlewares=[no_cache])
     app.router.add_get("/api/catalog",api_catalog)
     app.router.add_post("/api/admin/products",api_create_product)
     app.router.add_post("/api/admin/upload-image",api_upload_product_image)
@@ -530,7 +539,7 @@ async def main():
     runner=await webserver()
     if URL.startswith("https://") and "YOUR-DOMAIN" not in URL:
         try:
-            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Открыть магазин",web_app=WebAppInfo(url=URL)))
+            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Открыть магазин",web_app=WebAppInfo(url=APP_URL)))
         except Exception:
             logging.exception("Could not configure Telegram Mini App menu button")
     else:
