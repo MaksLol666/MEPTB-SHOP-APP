@@ -43,3 +43,12 @@ The initial Brawl Stars and OpenAI catalogs are seeded automatically. Their cate
 - Admin Mini App API requests validate Telegram WebApp initData and enforce ADMIN_ID server-side.
 - Never ask users to send passwords or one-time login codes to support. Authentication codes must only be entered by the account owner on the official service page.
 - Keep `.env` private; never commit your bot token.
+
+
+## Mini App design and store branding
+- The Mini App uses a responsive dark-purple storefront layout with game/catalog cards, category cards, product grid/list view, search, and profile screen.
+- Main admin can open **Управление магазином** inside the Mini App.
+- In **Оформление**, the admin can upload the store logo, home banner, welcome text, and images for existing catalogs, categories, and products.
+- In **Товары**, the admin can create products and upload product images.
+- Store branding assets are saved in `db/store_assets/`; product images are saved in `db/product_images/`. Both directories and the SQLite database must persist across container restarts and deployments.
+- The app automatically adds a SQLite migration for `image_url` columns on existing catalogs and categories.
