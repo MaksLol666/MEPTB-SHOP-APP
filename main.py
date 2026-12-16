@@ -12,7 +12,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","").strip()
-PORT=int(os.getenv("WEB_SERVER_PORT","8080"))
+PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
 DATA_DIR=Path('db')
 IMAGE_DIR=DATA_DIR/'product_images'
@@ -35,6 +35,7 @@ def init():
         CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY AUTOINCREMENT,catalog_id INTEGER,title TEXT,emoji TEXT,FOREIGN KEY(catalog_id) REFERENCES catalogs(id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY AUTOINCREMENT,category_id INTEGER,title TEXT,description TEXT,price REAL,stock INTEGER DEFAULT 0,image_url TEXT DEFAULT '',active INTEGER DEFAULT 1,FOREIGN KEY(category_id) REFERENCES categories(id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS tickets(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,status TEXT DEFAULT 'open');
+        CREATE TABLE IF NOT EXISTS ticket_messages(id INTEGER PRIMARY KEY AUTOINCREMENT,ticket_id INTEGER NOT NULL,admin_message_id INTEGER NOT NULL,user_message_id INTEGER NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(admin_message_id));
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);
         """)
         c.execute("INSERT OR IGNORE INTO settings VALUES('fee',?)",(os.getenv("COMMISSION_USD","0.90"),))
@@ -144,45 +145,95 @@ async def product(q):
 async def support(q):
     touch(q.from_user)
     with db() as c:
-        r=c.execute("SELECT id FROM tickets WHERE user_id=? AND status='open' LIMIT 1",(q.from_user.id,)).fetchone()
+        r=c.execute("SELECT id FROM tickets WHERE user_id=? AND status='open' ORDER BY id DESC LIMIT 1",(q.from_user.id,)).fetchone()
         tid=r[0] if r else c.execute("INSERT INTO tickets(user_id) VALUES(?)",(q.from_user.id,)).lastrowid
-    await q.message.answer(f"🎧 Обращение #{tid} открыто. Напиши сообщение. Не отправляй пароли и одноразовые коды.")
+    await q.message.answer(f"🎧 Обращение #{tid} открыто. Напиши сюда сообщение или прикрепи файл — сотрудник магазина ответит прямо в этом чате.")
     if ADMIN:
-        await bot.send_message(ADMIN,f"Новое обращение #{tid}, пользователь {q.from_user.id}.")
+        try:
+            await bot.send_message(ADMIN,f"🆕 Обращение #{tid}\nПользователь: {q.from_user.full_name} (ID {q.from_user.id})\nЧтобы ответить, нажми «Ответить» на пересланном сообщении покупателя.")
+        except Exception:
+            logging.exception("Could not notify admin about support ticket")
     await q.answer()
 
 @dp.message(Command("reply"))
 async def reply(m):
-    if not isadmin(m.from_user.id):
-        return
+    if not isadmin(m.from_user.id): return
     a=(m.text or "").split(maxsplit=2)
     if len(a)<3 or not a[1].isdigit():
-        return await m.answer("Формат: /reply USER_ID текст")
-    await bot.send_message(int(a[1]),"💬 Ответ поддержки:\n"+a[2])
-    await m.answer("Отправлено.")
+        return await m.answer("Старый формат: /reply USER_ID текст. Удобнее отвечать через функцию «Ответить» на сообщении покупателя.")
+    try:
+        await bot.send_message(int(a[1]),"💬 Ответ поддержки:\n"+a[2])
+        await m.answer("Ответ отправлен.")
+    except Exception as e:
+        await m.answer(f"Не удалось отправить ответ: {e}")
 
-@dp.message(F.text & ~F.text.startswith("/"))
+@dp.message(F.reply_to_message)
+async def admin_ticket_reply(m):
+    if not m.from_user or not isadmin(m.from_user.id): return
+    with db() as c:
+        row=c.execute("SELECT t.user_id,t.id FROM ticket_messages tm JOIN tickets t ON t.id=tm.ticket_id WHERE tm.admin_message_id=? AND t.status='open'",(m.reply_to_message.message_id,)).fetchone()
+    if not row: return
+    try:
+        await bot.copy_message(chat_id=row["user_id"],from_chat_id=m.chat.id,message_id=m.message_id)
+        await m.reply("✅ Ответ отправлен покупателю.")
+    except Exception:
+        logging.exception("Could not send admin support reply")
+        await m.reply("Не удалось отправить сообщение покупателю. Проверь, не заблокировал ли он бота.")
+
+@dp.message(F.chat.type=="private")
 async def inbox(m):
-    if not m.from_user or not m.text:
-        return
+    if not m.from_user or isadmin(m.from_user.id) or (m.text and m.text.startswith("/")): return
     touch(m.from_user)
-    if blocked(m.from_user.id):
-        return
-    if not isadmin(m.from_user.id) and ADMIN:
+    if blocked(m.from_user.id): return
+    with db() as c:
+        t=c.execute("SELECT id FROM tickets WHERE user_id=? AND status='open' ORDER BY id DESC LIMIT 1",(m.from_user.id,)).fetchone()
+    if not t:
+        return await m.answer("Чтобы написать сотруднику магазина, нажми кнопку «Поддержка» в главном меню.")
+    if not ADMIN:
+        return await m.answer("Поддержка временно недоступна. Попробуй позже.")
+    try:
+        header=await bot.send_message(ADMIN,f"📩 Обращение #{t[0]} · {m.from_user.full_name} · ID {m.from_user.id}")
+        copied=await bot.copy_message(chat_id=ADMIN,from_chat_id=m.chat.id,message_id=m.message_id,reply_to_message_id=header.message_id)
         with db() as c:
-            t=c.execute("SELECT id FROM tickets WHERE user_id=? AND status='open' LIMIT 1",(m.from_user.id,)).fetchone()
-        if t:
-            await bot.send_message(ADMIN,f"Обращение #{t[0]} от {m.from_user.id}:\n{m.text}\nОтвет: /reply {m.from_user.id} текст")
+            c.execute("INSERT OR IGNORE INTO ticket_messages(ticket_id,admin_message_id,user_message_id) VALUES(?,?,?)",(t[0],copied.message_id,m.message_id))
+    except Exception:
+        logging.exception("Could not forward support message")
+        await m.answer("Не удалось доставить сообщение сотруднику. Попробуй ещё раз.")
+
+@dp.message(Command("closeticket"))
+async def close_ticket(m):
+    if not isadmin(m.from_user.id): return
+    a=(m.text or "").split()
+    if len(a)!=2 or not a[1].isdigit():
+        return await m.answer("Формат: /closeticket USER_ID — закрыть обращение покупателя.")
+    with db() as c:
+        ids=[x[0] for x in c.execute("SELECT id FROM tickets WHERE user_id=? AND status='open'",(int(a[1]),)).fetchall()]
+        c.execute("UPDATE tickets SET status='closed' WHERE user_id=? AND status='open'",(int(a[1]),))
+        if ids:
+            marks=",".join("?" for _ in ids)
+            c.execute(f"DELETE FROM ticket_messages WHERE ticket_id IN ({marks})",ids)
+    if ids:
+        await bot.send_message(int(a[1]),"Обращение закрыто сотрудником магазина. Если нужна помощь снова — нажми «Поддержка» в меню.")
+        await m.answer("Обращение закрыто.")
+    else:
+        await m.answer("У этого пользователя нет открытого обращения.")
 
 def args(m):
     a=(m.text or "").split(maxsplit=1)
     return [x.strip() for x in a[1].split("|")] if len(a)>1 else []
 
+async def show_admin_help(m):
+    if not isadmin(m.from_user.id): return
+    await m.answer("🛠 <b>Панель управления MËPTB Shop</b>\n\n<b>КАТАЛОГ И ТОВАРЫ</b>\n/list — показать ID каталогов, категорий и товаров.\n/addcatalog Название | 🎮 — создать новый каталог.\n/addcategory ID_каталога | Название | 📁 — добавить категорию внутрь каталога.\n/addproduct ID_категории | Название | цена | остаток | описание — добавить товар текстом. Обычно удобнее создавать товары в Mini App.\n/deleteproduct ID_товара — скрыть товар из магазина (не стирает его из базы).\n\n<b>ПОКУПАТЕЛИ</b>\n/ban ID_пользователя — закрыть пользователю доступ к магазину.\n/unban ID_пользователя — вернуть доступ.\n\n<b>ЦЕНЫ</b>\n/setcommission 0.90 — изменить комиссию в долларах.\n/setrate 90.50 — вручную задать USD/RUB до следующего успешного обновления от ЦБ.\n\n<b>ПОДДЕРЖКА</b>\nПокупатель нажимает «Поддержка» и пишет боту. Чтобы ответить, нажми «Ответить» на пересланном сообщении покупателя и отправь ответ.\n/closeticket ID_пользователя — закрыть обращение.\n/reply ID_пользователя текст — запасной способ отправить текстовый ответ.\n\nКоманды доступны только главному администратору (ADMIN_ID).",parse_mode="HTML")
+
+@dp.message(Command("admin"))
+async def admin_command(m):
+    await show_admin_help(m)
+
 @dp.callback_query(F.data=="admin")
 async def panel(q):
-    if not isadmin(q.from_user.id):
-        return await q.answer("Нет доступа",show_alert=True)
-    await q.message.answer("⚙️ <b>Админ-панель</b>\nТовары можно создавать прямо в Mini App.\n\nКоманды: /list, /addcatalog, /addcategory, /addproduct, /deleteproduct, /ban, /unban, /setcommission, /setrate (ручная установка до следующего автообновления), /reply.",parse_mode="HTML")
+    if not isadmin(q.from_user.id): return await q.answer("Нет доступа",show_alert=True)
+    await show_admin_help(q.message)
     await q.answer()
 
 @dp.message(Command("addcatalog"))
@@ -454,6 +505,7 @@ async def webserver():
     app.router.add_static("/media/",str(IMAGE_DIR.resolve()),show_index=False)
     app.router.add_get("/health",health)
     app.router.add_static("/",str(Path("webapp").resolve()),show_index=True)
+    logging.info("Mini App web server listening on 0.0.0.0:%s",PORT)
     runner=web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner,"0.0.0.0",PORT).start()
