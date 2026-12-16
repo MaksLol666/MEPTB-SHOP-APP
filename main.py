@@ -324,7 +324,7 @@ async def setfee(m):
 
 @dp.message()
 async def support_messages(m):
-    if not m.from_user:
+    if not m.from_user or m.chat.type!="private":
         return
     if isadmin(m.from_user.id):
         if not m.reply_to_message:
