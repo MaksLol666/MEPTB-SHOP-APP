@@ -18,10 +18,11 @@ Polling Telegram bot + Telegram Mini App backed by one SQLite database.
 4. Set `BOT_TOKEN`, `ADMIN_ID`, and the public HTTPS `WEBAPP_URL`.
 5. Run `python main.py`.
 
-The process starts the Telegram polling bot and an aiohttp web/API server. The server uses the hosting-provided `PORT` environment variable when present, otherwise `WEB_SERVER_PORT` (default `3000`). Configure your hosting/proxy so the public HTTPS Mini App URL reaches this port and serves `webapp/index.html`. A bot process alone does not make the Mini App publicly reachable unless the host exposes this HTTP port.
+The process starts the Telegram polling bot and an aiohttp web/API server. On startup it also configures the bot's Telegram chat menu button to open the Mini App when `WEBAPP_URL` is a valid public HTTPS URL. The server uses the hosting-provided `PORT` environment variable when present, otherwise `WEB_SERVER_PORT` (default `3000`). Configure your hosting/proxy so the public HTTPS Mini App URL reaches this port and serves `webapp/index.html`. A bot process alone does not make the Mini App publicly reachable unless the host exposes this HTTP port.
 
 ## Admin commands
 - `/id` — show Telegram ID
+- `/app` — send an inline button that opens the Mini App inside Telegram
 - `/list` — list catalog/category/product IDs
 - `/addcatalog Name | 🎮`
 - `/addcategory CATALOG_ID | Name | 📁`
