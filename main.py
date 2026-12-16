@@ -167,24 +167,29 @@ async def reply(m):
     except Exception as e:
         await m.answer(f"Не удалось отправить ответ: {e}")
 
-@dp.message(F.reply_to_message)
-async def admin_ticket_reply(m):
-    if not m.from_user or not isadmin(m.from_user.id): return
-    with db() as c:
-        row=c.execute("SELECT t.user_id,t.id FROM ticket_messages tm JOIN tickets t ON t.id=tm.ticket_id WHERE tm.admin_message_id=? AND t.status='open'",(m.reply_to_message.message_id,)).fetchone()
-    if not row: return
-    try:
-        await bot.copy_message(chat_id=row["user_id"],from_chat_id=m.chat.id,message_id=m.message_id)
-        await m.reply("✅ Ответ отправлен покупателю.")
-    except Exception:
-        logging.exception("Could not send admin support reply")
-        await m.reply("Не удалось отправить сообщение покупателю. Проверь, не заблокировал ли он бота.")
-
-@dp.message(F.chat.type=="private")
-async def inbox(m):
-    if not m.from_user or isadmin(m.from_user.id) or (m.text and m.text.startswith("/")): return
+@dp.message()
+async def support_messages(m):
+    if not m.from_user:
+        return
+    if isadmin(m.from_user.id):
+        if not m.reply_to_message:
+            return
+        with db() as c:
+            row=c.execute("SELECT t.user_id,t.id FROM ticket_messages tm JOIN tickets t ON t.id=tm.ticket_id WHERE tm.admin_message_id=? AND t.status='open'",(m.reply_to_message.message_id,)).fetchone()
+        if not row:
+            return
+        try:
+            await bot.copy_message(chat_id=row["user_id"],from_chat_id=m.chat.id,message_id=m.message_id)
+            await m.reply("✅ Ответ отправлен покупателю.")
+        except Exception:
+            logging.exception("Could not send admin support reply")
+            await m.reply("Не удалось отправить сообщение покупателю. Проверь, не заблокировал ли он бота.")
+        return
+    if m.text and m.text.startswith("/"):
+        return
     touch(m.from_user)
-    if blocked(m.from_user.id): return
+    if blocked(m.from_user.id):
+        return
     with db() as c:
         t=c.execute("SELECT id FROM tickets WHERE user_id=? AND status='open' ORDER BY id DESC LIMIT 1",(m.from_user.id,)).fetchone()
     if not t:
