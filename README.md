@@ -35,8 +35,10 @@ The process starts the Telegram polling bot and an aiohttp web/API server on `WE
 The initial Brawl Stars and OpenAI catalogs are seeded automatically. Their categories/products can be added from the admin commands.
 
 ## Prototype limitations
-- The exchange rate is manually configurable for now; automatic rate refresh is not implemented yet.
+- USD/RUB is refreshed automatically from the Central Bank of Russia XML feed on startup and every 6 hours. If CBR is unavailable, the last saved rate remains in use. The Mini App admin page displays the rate source and synchronization time. `/setrate` can set a temporary manual rate until the next successful CBR refresh.
 - Ordering, payment processing, stock reservation, and a full admin UI inside the Mini App are not implemented yet.
-- Mini App currently reads the shared database; changes made via bot commands appear there immediately after refresh.
+- Mini App and polling bot read/write the same SQLite database. Admins can create products in the Mini App; products become visible in the polling catalog immediately.
+- The Mini App admin page includes category selection, title, description, RUB price, stock (0 = unlimited), and optional HTTPS image URL.
+- Admin Mini App API requests validate Telegram WebApp initData and enforce ADMIN_ID server-side.
 - Never ask users to send passwords or one-time login codes to support. Authentication codes must only be entered by the account owner on the official service page.
 - Keep `.env` private; never commit your bot token.
