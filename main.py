@@ -155,6 +155,19 @@ async def unban(m):
  if len(a)!=2 or not a[1].isdigit(): return await m.answer("Формат: /unban USER_ID")
  with db() as c: c.execute("UPDATE users SET banned=0 WHERE id=?",(int(a[1]),))
  await m.answer("Пользователь разблокирован.")
+@dp.message(Command("list"))
+async def list_items(m):
+ if not isadmin(m.from_user.id): return
+ with db() as c:
+  cats=c.execute("SELECT * FROM catalogs ORDER BY id").fetchall()
+  lines=["📚 Каталоги и категории:"]
+  for x in cats:
+   lines.append(f"\nКаталог #{x['id']}: {x['title']}")
+   for y in c.execute("SELECT * FROM categories WHERE catalog_id=? ORDER BY id",(x["id"],)).fetchall():
+    lines.append(f"  Категория #{y['id']}: {y['title']}")
+    for p in c.execute("SELECT id,title FROM products WHERE category_id=? ORDER BY id",(y["id"],)).fetchall():
+     lines.append(f"    Товар #{p['id']}: {p['title']}")
+ await m.answer("\n".join(lines))
 @dp.message(Command("setrate"))
 async def setrate(m):
  if not isadmin(m.from_user.id): return
