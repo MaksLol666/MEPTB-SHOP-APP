@@ -61,3 +61,10 @@ The initial Brawl Stars and OpenAI catalogs are seeded automatically. Their cate
 - Image processing applies EXIF orientation, preserves aspect ratio, resizes only when a side exceeds 1800 px, and uses high-quality WebP encoding (quality 88, with a smaller fallback if needed).
 - Uploads accept source files up to 15 MB; optimized WebP output is limited to 5 MB.
 - Install Pillow through `requirements.txt` when deploying. The host must persist `meptb_shop.db`, `db/product_images/`, and `db/store_assets/`.
+
+
+## Editing existing products
+- In Mini App admin panel, open **Товары** and choose **Изменить** beside a product.
+- The edit form allows changing category, title, description, price, stock, and optionally replacing the image.
+- Leaving the image field empty preserves the current product image.
+- Product updates use an authenticated admin-only endpoint and update the existing SQLite row, preserving its product ID.
