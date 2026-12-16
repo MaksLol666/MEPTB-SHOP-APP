@@ -80,7 +80,7 @@ async def start(m):
 async def open_app(m):
     if not URL.startswith("https://") or "YOUR-DOMAIN" in URL:
         return await m.answer("Mini App пока не настроен. Проверь WEBAPP_URL в переменных окружения: нужен публичный HTTPS-адрес.")
-    keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✨ Открыть MËPTB Shop",web_app=WebAppInfo(url=URL))]])
+    keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✨ Открыть MËPTB Shop",web_app=WebAppInfo(url=APP_URL))]])
     await m.answer("🖤 Нажми кнопку ниже, чтобы открыть магазин внутри Telegram.",reply_markup=keyboard)
 
 @dp.message(Command("id"))
