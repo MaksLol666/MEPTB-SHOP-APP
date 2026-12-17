@@ -211,6 +211,38 @@ async def support(q):
             logging.exception("Could not notify admin about support ticket")
     await q.answer()
 
+@dp.callback_query(F.data.startswith("topup:"))
+async def topup_decision(q):
+    if not isadmin(q.from_user.id):
+        return await q.answer("Недостаточно прав.",show_alert=True)
+    try:
+        _,action,rid=q.data.split(":",2)
+        await process_topup_request(int(rid),action)
+        await q.message.edit_reply_markup(reply_markup=None)
+        await q.answer("Заявка принята." if action=="approve" else "Заявка отклонена.")
+    except (ValueError,TypeError) as exc:
+        await q.answer(str(exc),show_alert=True)
+
+@dp.message(Command("approvetopup"))
+async def approve_topup_command(m):
+    if not isadmin(m.from_user.id):return
+    parts=(m.text or "").split()
+    if len(parts)!=2 or not parts[1].isdigit():return await m.answer("Формат: /approvetopup ID_заявки")
+    try:
+        await process_topup_request(int(parts[1]),"approve")
+        await m.answer("✅ Заявка подтверждена, баланс пополнен.")
+    except (ValueError,TypeError) as exc:await m.answer(str(exc))
+
+@dp.message(Command("rejecttopup"))
+async def reject_topup_command(m):
+    if not isadmin(m.from_user.id):return
+    parts=(m.text or "").split()
+    if len(parts)!=2 or not parts[1].isdigit():return await m.answer("Формат: /rejecttopup ID_заявки")
+    try:
+        await process_topup_request(int(parts[1]),"reject")
+        await m.answer("❌ Заявка отклонена.")
+    except (ValueError,TypeError) as exc:await m.answer(str(exc))
+
 @dp.message(Command("reply"))
 async def reply(m):
     if not isadmin(m.from_user.id): return
@@ -466,7 +498,9 @@ async def api_create_topup(req):
             cur=c.execute("INSERT INTO topup_requests(user_id,amount) VALUES(?,?)",(uid,amount))
             rid=cur.lastrowid
         if ADMIN:
-            try:await bot.send_message(ADMIN,f"💳 Заявка на пополнение #{rid}\nПользователь: {uid}\nСумма: {amount:.2f} ₽\nПодтвердить: /approvetopup {rid}\nОтклонить: /rejecttopup {rid}")
+            try:
+                keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Принять",callback_data=f"topup:approve:{rid}"),InlineKeyboardButton(text="❌ Отклонить",callback_data=f"topup:reject:{rid}")]])
+                await bot.send_message(ADMIN,f"💳 Заявка на пополнение #{rid}\nПользователь: {uid}\nСумма: {amount:.2f} ₽",reply_markup=keyboard)
             except Exception:logging.exception("Top-up notification failed")
         return web.json_response({"ok":True,"request_id":rid,"message":"Заявка отправлена администратору. Баланс пополнится после подтверждения."})
     except (ValueError,TypeError) as e:return web.json_response({"message":str(e)},status=400)
@@ -557,20 +591,26 @@ async def api_admin_topup_action(req):
     if not isadmin(uid):return web.json_response({"message":"Недостаточно прав."},status=403)
     try:
         body=await req.json();rid=int(body.get("request_id",0));action=str(body.get("action",""))
-        if action not in ("approve","reject"):raise ValueError("Недопустимое действие.")
-        with db() as c:
-            t=c.execute("SELECT * FROM topup_requests WHERE id=? AND status='pending'",(rid,)).fetchone()
-            if not t:raise ValueError("Заявка уже обработана или не найдена.")
-            status="approved" if action=="approve" else "rejected"
-            c.execute("UPDATE topup_requests SET status=?,processed_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending'",(status,rid))
-            if action=="approve":
-                c.execute("UPDATE users SET balance=balance+? WHERE id=?",(t["amount"],t["user_id"]))
-                c.execute("INSERT INTO balance_transactions(user_id,amount,type,description) VALUES(?,?,'topup',?)",(t["user_id"],t["amount"],f"Пополнение по заявке #{rid}"))
-            user_id=t["user_id"];amount=t["amount"]
-        try:await bot.send_message(user_id,f"Заявка на пополнение #{rid}: {'подтверждена, баланс пополнен' if action=='approve' else 'отклонена'}. Сумма: {amount:.2f} ₽.")
-        except Exception:logging.exception("Could not notify customer about top-up")
-        return web.json_response({"ok":True})
+        result=await process_topup_request(rid,action)
+        return web.json_response({"ok":True,**result})
     except (ValueError,TypeError) as e:return web.json_response({"message":str(e)},status=400)
+
+async def process_topup_request(rid,action):
+    if action not in ("approve","reject"):raise ValueError("Недопустимое действие.")
+    with db() as c:
+        t=c.execute("SELECT * FROM topup_requests WHERE id=? AND status='pending'",(rid,)).fetchone()
+        if not t:raise ValueError("Заявка уже обработана или не найдена.")
+        status="approved" if action=="approve" else "rejected"
+        cur=c.execute("UPDATE topup_requests SET status=?,processed_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending'",(status,rid))
+        if cur.rowcount!=1:raise ValueError("Заявка уже обработана.")
+        if action=="approve":
+            c.execute("UPDATE users SET balance=balance+? WHERE id=?",(t["amount"],t["user_id"]))
+            c.execute("INSERT INTO balance_transactions(user_id,amount,type,description) VALUES(?,?,'topup',?)",(t["user_id"],t["amount"],f"Пополнение по заявке #{rid}"))
+        user_id=t["user_id"];amount=float(t["amount"])
+    try:
+        await bot.send_message(user_id,f"Заявка на пополнение #{rid}: {'подтверждена, баланс пополнен' if action=='approve' else 'отклонена'}. Сумма: {amount:.2f} ₽.")
+    except Exception:logging.exception("Could not notify customer about top-up")
+    return {"request_id":rid,"status":status,"user_id":user_id,"amount":amount}
 
 async def api_catalog(req):
     uid=verified_user(req)
