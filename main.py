@@ -277,7 +277,11 @@ async def polling_checkout(q):
             c.execute("DELETE FROM polling_cart WHERE user_id=?",(uid,))
         uname="@"+q.from_user.username if q.from_user.username else "не указан"
         details="\n".join(f"• {p['title']} × {qty} — {line:.2f} ₽" for p,qty,unit,line in lines)
-        if ADMIN:await bot.send_message(ADMIN,f"🛒 <b>НОВЫЙ ЗАКАЗ #{oid}</b>\n\nПокупатель: {q.from_user.full_name}\nUsername: {uname}\nTelegram ID: <code>{uid}</code>\n\n{details}\n\n<b>Итого: {total:.2f} ₽</b>\nСписано с баланса. Статус: Новый",parse_mode="HTML")
+        if ADMIN:
+            try:
+                await bot.send_message(ADMIN,f"🛒 <b>НОВЫЙ ЗАКАЗ #{oid}</b>\n\nПокупатель: {q.from_user.full_name}\nUsername: {uname}\nTelegram ID: <code>{uid}</code>\n\n{details}\n\n<b>Итого: {total:.2f} ₽</b>\nСписано с баланса. Статус: Новый",parse_mode="HTML")
+            except Exception:
+                logging.exception("Polling order notification failed")
         await q.message.edit_text(f"✅ Заказ #{oid} оформлен!\nСумма: {total:.2f} ₽.\nАдминистратор получил заказ.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Главное меню",callback_data="home")]]))
         await q.answer("Заказ оформлен.")
     except ValueError as e:await q.answer(str(e),show_alert=True)
