@@ -1,4 +1,4 @@
-import asyncio, hashlib, hmac, json, os, sqlite3, time, math, logging, uuid, io, aiohttp, xml.etree.ElementTree as ET
+import asyncio, hashlib, hmac, json, os, sqlite3, time, math, logging, uuid, io, shutil, aiohttp, xml.etree.ElementTree as ET
 from pathlib import Path
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, quote
@@ -50,6 +50,10 @@ def compress_image(raw):
 
 def db():
     DATA_DIR.mkdir(parents=True,exist_ok=True)
+    legacy_db=BASE_DIR/'meptb_shop.db'
+    if not DB_PATH.exists() and legacy_db.exists():
+        shutil.copy2(legacy_db,DB_PATH)
+        logging.info('Migrated existing SQLite database to %s',DB_PATH)
     c=sqlite3.connect(str(DB_PATH))
     c.row_factory=sqlite3.Row
     c.execute("PRAGMA foreign_keys=ON")
