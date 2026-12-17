@@ -58,6 +58,11 @@ def init():
     with db() as c:
         c.executescript("""
         CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT,name TEXT,banned INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'new',total REAL NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,admin_note TEXT DEFAULT '',FOREIGN KEY(user_id) REFERENCES users(id));
+        CREATE TABLE IF NOT EXISTS order_items(id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL,product_id INTEGER NOT NULL,title TEXT NOT NULL,unit_price REAL NOT NULL,quantity INTEGER NOT NULL,line_total REAL NOT NULL,FOREIGN KEY(order_id) REFERENCES orders(id));
+        CREATE TABLE IF NOT EXISTS balance_transactions(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,amount REAL NOT NULL,type TEXT NOT NULL,description TEXT NOT NULL,order_id INTEGER,created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES users(id));
+        CREATE TABLE IF NOT EXISTS topup_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,amount REAL NOT NULL,status TEXT NOT NULL DEFAULT 'pending',created_at TEXT DEFAULT CURRENT_TIMESTAMP,processed_at TEXT DEFAULT NULL,FOREIGN KEY(user_id) REFERENCES users(id));
+
         CREATE TABLE IF NOT EXISTS catalogs(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT UNIQUE,emoji TEXT);
         CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY AUTOINCREMENT,catalog_id INTEGER,title TEXT,emoji TEXT,FOREIGN KEY(catalog_id) REFERENCES catalogs(id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY AUTOINCREMENT,category_id INTEGER,title TEXT,description TEXT,price REAL,stock INTEGER DEFAULT 0,image_url TEXT DEFAULT '',active INTEGER DEFAULT 1,FOREIGN KEY(category_id) REFERENCES categories(id) ON DELETE CASCADE);
@@ -73,6 +78,9 @@ def init():
         c.execute("INSERT OR IGNORE INTO settings VALUES('welcome_text','👋 Добро пожаловать в MËPTB Shop! Выбирай игру и нужный товар.')")
         c.execute("INSERT OR IGNORE INTO settings VALUES('store_logo','')")
         c.execute("INSERT OR IGNORE INTO settings VALUES('store_banner','')")
+        user_cols={row[1] for row in c.execute("PRAGMA table_info(users)").fetchall()}
+        if "balance" not in user_cols:
+            c.execute("ALTER TABLE users ADD COLUMN balance REAL NOT NULL DEFAULT 0")
         for table in ('catalogs','categories'):
             cols={row[1] for row in c.execute(f"PRAGMA table_info({table})").fetchall()}
             if 'image_url' not in cols:
@@ -425,6 +433,138 @@ def verified_user(req):
     except Exception:
         return None
 
+def ensure_user_row(c,uid):
+    c.execute("INSERT OR IGNORE INTO users(id,username,name) VALUES(?,?,?)",(uid,"","Покупатель"))
+
+async def api_account(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
+    with db() as c:
+        ensure_user_row(c,uid)
+        user=c.execute("SELECT balance FROM users WHERE id=?",(uid,)).fetchone()
+        orders=[dict(x) for x in c.execute("SELECT id,status,total,created_at FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 30",(uid,)).fetchall()]
+        tx=[dict(x) for x in c.execute("SELECT id,amount,type,description,created_at FROM balance_transactions WHERE user_id=? ORDER BY id DESC LIMIT 50",(uid,)).fetchall()]
+        topups=[dict(x) for x in c.execute("SELECT id,amount,status,created_at FROM topup_requests WHERE user_id=? ORDER BY id DESC LIMIT 20",(uid,)).fetchall()]
+    return web.json_response({"balance":float(user["balance"] or 0),"orders":orders,"transactions":tx,"topups":topups})
+
+async def api_create_topup(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
+    if blocked(uid):return web.json_response({"message":"Доступ ограничен."},status=403)
+    try:
+        body=await req.json();amount=round(float(body.get("amount",0)),2)
+        if not math.isfinite(amount) or amount<10 or amount>100000:raise ValueError("Сумма пополнения должна быть от 10 до 100 000 ₽.")
+        with db() as c:
+            ensure_user_row(c,uid)
+            cur=c.execute("INSERT INTO topup_requests(user_id,amount) VALUES(?,?)",(uid,amount))
+            rid=cur.lastrowid
+        if ADMIN:
+            try:await bot.send_message(ADMIN,f"💳 Заявка на пополнение #{rid}\nПользователь: {uid}\nСумма: {amount:.2f} ₽\nПодтвердить: /approvetopup {rid}\nОтклонить: /rejecttopup {rid}")
+            except Exception:logging.exception("Top-up notification failed")
+        return web.json_response({"ok":True,"request_id":rid,"message":"Заявка отправлена администратору. Баланс пополнится после подтверждения."})
+    except (ValueError,TypeError) as e:return web.json_response({"message":str(e)},status=400)
+
+async def api_checkout(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
+    if blocked(uid):return web.json_response({"message":"Доступ ограничен."},status=403)
+    try:
+        body=await req.json();items=body.get("items",[])
+        if not isinstance(items,list) or not items or len(items)>50:raise ValueError("Корзина пуста или содержит слишком много позиций.")
+        quantities={}
+        for item in items:
+            pid=int(item.get("product_id",0));qty=int(item.get("quantity",0))
+            if pid<=0 or qty<1 or qty>99:raise ValueError("Проверь количество товаров.")
+            quantities[pid]=quantities.get(pid,0)+qty
+        if any(q>99 for q in quantities.values()):raise ValueError("Максимум 99 единиц одного товара.")
+        with db() as c:
+            ensure_user_row(c,uid)
+            st={x["key"]:x["value"] for x in c.execute("SELECT * FROM settings WHERE key IN ('fee','rate')").fetchall()}
+            commission=round(float(st.get("fee","0.90"))*float(st.get("rate","0")),2)
+            rows=[];total=0
+            for pid,qty in quantities.items():
+                p=c.execute("SELECT p.*,c.title category FROM products p JOIN categories c ON c.id=p.category_id WHERE p.id=? AND p.active=1",(pid,)).fetchone()
+                if not p:raise ValueError("Один из товаров больше недоступен.")
+                if p["stock"]>0 and p["stock"]<qty:raise ValueError("Недостаточно остатка товара: "+p["title"])
+                unit=round(float(p["price"])+commission,2);line=round(unit*qty,2);total+=line
+                rows.append((p,qty,unit,line))
+            total=round(total,2)
+            bal=float(c.execute("SELECT balance FROM users WHERE id=?",(uid,)).fetchone()["balance"] or 0)
+            if bal<total:return web.json_response({"message":f"Недостаточно средств. Нужно {total:.2f} ₽, баланс {bal:.2f} ₽.","required":total,"balance":bal},status=402)
+            cur=c.execute("INSERT INTO orders(user_id,status,total) VALUES(?,'new',?)",(uid,total));oid=cur.lastrowid
+            for p,qty,unit,line in rows:
+                c.execute("INSERT INTO order_items(order_id,product_id,title,unit_price,quantity,line_total) VALUES(?,?,?,?,?,?)",(oid,p["id"],p["title"],unit,qty,line))
+                if p["stock"]>0:c.execute("UPDATE products SET stock=stock-? WHERE id=?",(qty,p["id"]))
+            c.execute("UPDATE users SET balance=balance-? WHERE id=?",(total,uid))
+            c.execute("INSERT INTO balance_transactions(user_id,amount,type,description,order_id) VALUES(?,?,'purchase',?,?)",(uid,-total,f"Оплата заказа #{oid}",oid))
+        if ADMIN:
+            try:await bot.send_message(ADMIN,f"🛒 Новый заказ #{oid}\nПокупатель: {uid}\nСумма: {total:.2f} ₽\nУправление: /orders")
+            except Exception:logging.exception("Order notification failed")
+        return web.json_response({"ok":True,"order_id":oid,"total":total})
+    except (ValueError,TypeError) as e:return web.json_response({"message":str(e)},status=400)
+
+async def api_admin_orders(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Не удалось проверить Telegram."},status=401)
+    if not isadmin(uid):return web.json_response({"message":"Недостаточно прав."},status=403)
+    with db() as c:
+        orders=[]
+        for o in c.execute("SELECT o.*,u.username,u.name FROM orders o LEFT JOIN users u ON u.id=o.user_id ORDER BY o.id DESC LIMIT 100").fetchall():
+            d=dict(o);d["items"]=[dict(x) for x in c.execute("SELECT title,unit_price,quantity,line_total FROM order_items WHERE order_id=?",(o["id"],)).fetchall()];orders.append(d)
+    return web.json_response({"orders":orders})
+
+async def api_admin_order_status(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Не удалось проверить Telegram."},status=401)
+    if not isadmin(uid):return web.json_response({"message":"Недостаточно прав."},status=403)
+    try:
+        body=await req.json();oid=int(body.get("order_id",0));status=str(body.get("status",""))
+        if status not in ("processing","completed","cancelled"):raise ValueError("Недопустимый статус.")
+        with db() as c:
+            o=c.execute("SELECT * FROM orders WHERE id=?",(oid,)).fetchone()
+            if not o:return web.json_response({"message":"Заказ не найден."},status=404)
+            if o["status"] in ("completed","cancelled"):raise ValueError("Заказ уже закрыт.")
+            if status=="cancelled":
+                c.execute("UPDATE users SET balance=balance+? WHERE id=?",(o["total"],o["user_id"]))
+                c.execute("INSERT INTO balance_transactions(user_id,amount,type,description,order_id) VALUES(?,?,'refund',?,?)",(o["user_id"],o["total"],f"Возврат за отменённый заказ #{oid}",oid))
+                for x in c.execute("SELECT product_id,quantity FROM order_items WHERE order_id=?",(oid,)).fetchall():
+                    c.execute("UPDATE products SET stock=stock+? WHERE id=? AND stock>0",(x["quantity"],x["product_id"]))
+            c.execute("UPDATE orders SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",(status,oid))
+            user_id=o["user_id"]
+        try:await bot.send_message(user_id,{"processing":f"Заказ #{oid} принят в работу.","completed":f"Заказ #{oid} выполнен. Спасибо за покупку!","cancelled":f"Заказ #{oid} отменён, средства возвращены на баланс."}[status])
+        except Exception:logging.exception("Could not notify customer about order status")
+        return web.json_response({"ok":True})
+    except (ValueError,TypeError) as e:return web.json_response({"message":str(e)},status=400)
+
+async def api_admin_topups(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Не удалось проверить Telegram."},status=401)
+    if not isadmin(uid):return web.json_response({"message":"Недостаточно прав."},status=403)
+    with db() as c:
+        rows=[dict(x) for x in c.execute("SELECT t.*,u.username,u.name FROM topup_requests t LEFT JOIN users u ON u.id=t.user_id WHERE t.status='pending' ORDER BY t.id").fetchall()]
+    return web.json_response({"requests":rows})
+
+async def api_admin_topup_action(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Не удалось проверить Telegram."},status=401)
+    if not isadmin(uid):return web.json_response({"message":"Недостаточно прав."},status=403)
+    try:
+        body=await req.json();rid=int(body.get("request_id",0));action=str(body.get("action",""))
+        if action not in ("approve","reject"):raise ValueError("Недопустимое действие.")
+        with db() as c:
+            t=c.execute("SELECT * FROM topup_requests WHERE id=? AND status='pending'",(rid,)).fetchone()
+            if not t:raise ValueError("Заявка уже обработана или не найдена.")
+            status="approved" if action=="approve" else "rejected"
+            c.execute("UPDATE topup_requests SET status=?,processed_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending'",(status,rid))
+            if action=="approve":
+                c.execute("UPDATE users SET balance=balance+? WHERE id=?",(t["amount"],t["user_id"]))
+                c.execute("INSERT INTO balance_transactions(user_id,amount,type,description) VALUES(?,?,'topup',?)",(t["user_id"],t["amount"],f"Пополнение по заявке #{rid}"))
+            user_id=t["user_id"];amount=t["amount"]
+        try:await bot.send_message(user_id,f"Заявка на пополнение #{rid}: {'подтверждена, баланс пополнен' if action=='approve' else 'отклонена'}. Сумма: {amount:.2f} ₽.")
+        except Exception:logging.exception("Could not notify customer about top-up")
+        return web.json_response({"ok":True})
+    except (ValueError,TypeError) as e:return web.json_response({"message":str(e)},status=400)
+
 async def api_catalog(req):
     uid=verified_user(req)
     if uid is None:
@@ -692,6 +832,13 @@ async def health(req):
 async def webserver():
     app=web.Application(client_max_size=MAX_IMAGE_SIZE+1024*1024,middlewares=[no_cache])
     app.router.add_get("/api/catalog",api_catalog)
+    app.router.add_get("/api/account",api_account)
+    app.router.add_post("/api/topups",api_create_topup)
+    app.router.add_post("/api/checkout",api_checkout)
+    app.router.add_get("/api/admin/orders",api_admin_orders)
+    app.router.add_post("/api/admin/orders/status",api_admin_order_status)
+    app.router.add_get("/api/admin/topups",api_admin_topups)
+    app.router.add_post("/api/admin/topups/action",api_admin_topup_action)
     app.router.add_post("/api/admin/catalogs",api_create_catalog)
     app.router.add_post("/api/admin/categories",api_create_category)
     app.router.add_post("/api/admin/products",api_create_product)
