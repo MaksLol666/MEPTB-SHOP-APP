@@ -100,7 +100,7 @@ def isadmin(uid):
 
 def touch(u):
     with db() as c:
-        c.execute("INSERT INTO users VALUES(?,?,?,0) ON CONFLICT(id) DO UPDATE SET username=excluded.username,name=excluded.name",(u.id,u.username or "",u.full_name or ""))
+        c.execute("INSERT INTO users(id,username,name,banned) VALUES(?,?,?,0) ON CONFLICT(id) DO UPDATE SET username=excluded.username,name=excluded.name",(u.id,u.username or "",u.full_name or ""))
 
 def blocked(uid):
     with db() as c:
