@@ -69,6 +69,7 @@ def init():
         CREATE TABLE IF NOT EXISTS order_items(id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL,product_id INTEGER NOT NULL,title TEXT NOT NULL,unit_price REAL NOT NULL,quantity INTEGER NOT NULL,line_total REAL NOT NULL,FOREIGN KEY(order_id) REFERENCES orders(id));
         CREATE TABLE IF NOT EXISTS balance_transactions(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,amount REAL NOT NULL,type TEXT NOT NULL,description TEXT NOT NULL,order_id INTEGER,created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS topup_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,amount REAL NOT NULL,status TEXT NOT NULL DEFAULT 'pending',created_at TEXT DEFAULT CURRENT_TIMESTAMP,processed_at TEXT DEFAULT NULL,FOREIGN KEY(user_id) REFERENCES users(id));
+        CREATE TABLE IF NOT EXISTS polling_cart(user_id INTEGER NOT NULL,product_id INTEGER NOT NULL,quantity INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(user_id,product_id),FOREIGN KEY(user_id) REFERENCES users(id),FOREIGN KEY(product_id) REFERENCES products(id));
 
         CREATE TABLE IF NOT EXISTS catalogs(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT UNIQUE,emoji TEXT);
         CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY AUTOINCREMENT,catalog_id INTEGER,title TEXT,emoji TEXT,FOREIGN KEY(catalog_id) REFERENCES catalogs(id) ON DELETE CASCADE);
@@ -111,7 +112,7 @@ def kb(uid):
     rows=[]
     if URL.startswith("https://") and "YOUR-DOMAIN" not in URL:
         rows.append([InlineKeyboardButton(text="✨ Открыть Mini App",web_app=WebAppInfo(url=APP_URL))])
-    rows += [[InlineKeyboardButton(text="🛍 Каталог",callback_data="catalogs")],[InlineKeyboardButton(text="🎧 Поддержка",callback_data="support")]]
+    rows += [[InlineKeyboardButton(text="🛍 Каталог",callback_data="catalogs"),InlineKeyboardButton(text="🛒 Корзина",callback_data="pollcart")],[InlineKeyboardButton(text="💳 Баланс",callback_data="balance"),InlineKeyboardButton(text="🟢 Пополнить",callback_data="topup_start")],[InlineKeyboardButton(text="🎧 Поддержка",callback_data="support")]]
     if isadmin(uid):
         rows.append([InlineKeyboardButton(text="⚙️ Админ-панель",callback_data="admin")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -193,7 +194,7 @@ async def product(q):
     total=p["price"]+fee*rate
     stock="∞" if p["stock"]==0 else str(p["stock"])
     text=f"🛒 <b>{p['title']}</b>\n{p['description']}\n\nТовар: {p['price']:.2f} ₽\nКомиссия: {fee:.2f} USD ({fee*rate:.2f} ₽)\n<b>Итого: {total:.2f} ₽</b>\nНаличие: {stock}"
-    b=[[InlineKeyboardButton(text="🎧 Заказать / поддержка",callback_data="support")],[InlineKeyboardButton(text="⬅️ Назад",callback_data=f"category:{p['category_id']}")]]
+    b=[[InlineKeyboardButton(text="🛒 Добавить в корзину",callback_data=f"polladd:{p['id']}")],[InlineKeyboardButton(text="🛒 Открыть корзину",callback_data="pollcart")],[InlineKeyboardButton(text="⬅️ Назад",callback_data=f"category:{p['category_id']}")]]
     await q.message.edit_text(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=b),parse_mode="HTML")
     await q.answer()
 
@@ -209,6 +210,93 @@ async def support(q):
             await bot.send_message(ADMIN,f"🆕 Обращение #{tid}\nПользователь: {q.from_user.full_name} (ID {q.from_user.id})\nЧтобы ответить, нажми «Ответить» на пересланном сообщении покупателя.")
         except Exception:
             logging.exception("Could not notify admin about support ticket")
+    await q.answer()
+
+@dp.callback_query(F.data.startswith("polladd:"))
+async def polling_add_cart(q):
+    pid=int(q.data.split(":")[1]);touch(q.from_user)
+    with db() as c:
+        p=c.execute("SELECT id,stock FROM products WHERE id=? AND active=1",(pid,)).fetchone()
+        if not p:return await q.answer("Товар недоступен.",show_alert=True)
+        row=c.execute("SELECT quantity FROM polling_cart WHERE user_id=? AND product_id=?",(q.from_user.id,pid)).fetchone()
+        qty=(row["quantity"] if row else 0)+1
+        if p["stock"]!=0 and qty>p["stock"]:return await q.answer("Больше нет в наличии.",show_alert=True)
+        c.execute("INSERT INTO polling_cart(user_id,product_id,quantity) VALUES(?,?,1) ON CONFLICT(user_id,product_id) DO UPDATE SET quantity=quantity+1",(q.from_user.id,pid))
+    await q.answer("Добавлено в корзину.")
+
+@dp.callback_query(F.data=="pollcart")
+async def polling_cart_view(q):
+    with db() as c:
+        rows=c.execute("SELECT p.id,p.title,p.price,p.stock,pc.quantity FROM polling_cart pc JOIN products p ON p.id=pc.product_id WHERE pc.user_id=? AND p.active=1 ORDER BY p.id",(q.from_user.id,)).fetchall()
+        st={x["key"]:x["value"] for x in c.execute("SELECT key,value FROM settings WHERE key IN ('fee','rate')").fetchall()}
+    fee=float(st.get("fee","0.90"))*float(st.get("rate","0"))
+    total=sum((float(x["price"])+fee)*x["quantity"] for x in rows)
+    text="🛒 <b>Твоя корзина</b>\n"
+    buttons=[]
+    for x in rows:
+        text+=f"\n<b>{x['title']}</b> × {x['quantity']} — {(float(x['price'])+fee)*x['quantity']:.2f} ₽"
+        buttons.append([InlineKeyboardButton(text=f"➖ {x['title']}",callback_data=f"pollminus:{x['id']}"),InlineKeyboardButton(text="➕",callback_data=f"polladd:{x['id']}")])
+    text+=(f"\n\n<b>Итого: {total:.2f} ₽</b>" if rows else "\nКорзина пока пуста.")
+    if rows:buttons.append([InlineKeyboardButton(text="✅ Оформить заказ",callback_data="pollcheckout")])
+    buttons += [[InlineKeyboardButton(text="🛍 Каталог",callback_data="catalogs")],[InlineKeyboardButton(text="⬅️ Главное меню",callback_data="home")]]
+    await q.message.edit_text(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),parse_mode="HTML");await q.answer()
+
+@dp.callback_query(F.data.startswith("pollminus:"))
+async def polling_cart_minus(q):
+    pid=int(q.data.split(":")[1])
+    with db() as c:
+        row=c.execute("SELECT quantity FROM polling_cart WHERE user_id=? AND product_id=?",(q.from_user.id,pid)).fetchone()
+        if row:
+            if row["quantity"]<=1:c.execute("DELETE FROM polling_cart WHERE user_id=? AND product_id=?",(q.from_user.id,pid))
+            else:c.execute("UPDATE polling_cart SET quantity=quantity-1 WHERE user_id=? AND product_id=?",(q.from_user.id,pid))
+    await polling_cart_view(q)
+
+@dp.callback_query(F.data=="pollcheckout")
+async def polling_checkout(q):
+    uid=q.from_user.id;touch(q.from_user)
+    if blocked(uid):return await q.answer("Доступ ограничен.",show_alert=True)
+    try:
+        with db() as c:
+            items=c.execute("SELECT p.*,pc.quantity FROM polling_cart pc JOIN products p ON p.id=pc.product_id WHERE pc.user_id=? AND p.active=1",(uid,)).fetchall()
+            if not items:raise ValueError("Корзина пуста.")
+            st={x["key"]:x["value"] for x in c.execute("SELECT key,value FROM settings WHERE key IN ('fee','rate')").fetchall()}
+            fee=float(st.get("fee","0.90"))*float(st.get("rate","0"))
+            total=0;lines=[]
+            for p in items:
+                qty=int(p["quantity"])
+                if p["stock"]!=0 and p["stock"]<qty:raise ValueError("Недостаточно остатка: "+p["title"])
+                unit=round(float(p["price"])+fee,2);line=round(unit*qty,2);total+=line;lines.append((p,qty,unit,line))
+            total=round(total,2);bal=float(c.execute("SELECT balance FROM users WHERE id=?",(uid,)).fetchone()["balance"] or 0)
+            if bal<total:raise ValueError(f"Недостаточно средств. Нужно {total:.2f} ₽, баланс {bal:.2f} ₽. Пополни баланс через меню.")
+            cur=c.execute("INSERT INTO orders(user_id,status,total) VALUES(?,'new',?)",(uid,total));oid=cur.lastrowid
+            for p,qty,unit,line in lines:
+                c.execute("INSERT INTO order_items(order_id,product_id,title,unit_price,quantity,line_total) VALUES(?,?,?,?,?,?)",(oid,p["id"],p["title"],unit,qty,line))
+                if p["stock"]!=0:c.execute("UPDATE products SET stock=CASE WHEN stock=? THEN -1 ELSE stock-? END WHERE id=?",(qty,qty,p["id"]))
+            c.execute("UPDATE users SET balance=balance-? WHERE id=?",(total,uid))
+            c.execute("INSERT INTO balance_transactions(user_id,amount,type,description,order_id) VALUES(?,?,'purchase',?,?)",(uid,-total,f"Оплата заказа #{oid}",oid))
+            c.execute("DELETE FROM polling_cart WHERE user_id=?",(uid,))
+        uname="@"+q.from_user.username if q.from_user.username else "не указан"
+        details="\n".join(f"• {p['title']} × {qty} — {line:.2f} ₽" for p,qty,unit,line in lines)
+        if ADMIN:await bot.send_message(ADMIN,f"🛒 <b>НОВЫЙ ЗАКАЗ #{oid}</b>\n\nПокупатель: {q.from_user.full_name}\nUsername: {uname}\nTelegram ID: <code>{uid}</code>\n\n{details}\n\n<b>Итого: {total:.2f} ₽</b>\nСписано с баланса. Статус: Новый",parse_mode="HTML")
+        await q.message.edit_text(f"✅ Заказ #{oid} оформлен!\nСумма: {total:.2f} ₽.\nАдминистратор получил заказ.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Главное меню",callback_data="home")]]))
+        await q.answer("Заказ оформлен.")
+    except ValueError as e:await q.answer(str(e),show_alert=True)
+
+@dp.callback_query(F.data=="balance")
+async def polling_balance(q):
+    with db() as c:
+        ensure_user_row(c,q.from_user.id)
+        row=c.execute("SELECT balance FROM users WHERE id=?",(q.from_user.id,)).fetchone()
+        tx=c.execute("SELECT amount,description FROM balance_transactions WHERE user_id=? ORDER BY id DESC LIMIT 5",(q.from_user.id,)).fetchall()
+    history="\n".join(f"• {x['description']}: {x['amount']:+.2f} ₽" for x in tx) or "Операций пока нет."
+    await q.message.edit_text(f"💳 <b>Баланс:</b> {float(row['balance'] or 0):.2f} ₽\n\n<b>Последние операции</b>\n{history}",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🟢 Пополнить баланс",callback_data="topup_start")],[InlineKeyboardButton(text="⬅️ Назад",callback_data="home")]]),parse_mode="HTML")
+    await q.answer()
+
+TOPUP_INPUT=set()
+@dp.callback_query(F.data=="topup_start")
+async def polling_topup_start(q):
+    TOPUP_INPUT.add(q.from_user.id)
+    await q.message.answer("💳 Введи сумму пополнения в рублях (от 10 до 100 000).")
     await q.answer()
 
 @dp.callback_query(F.data.startswith("topup:"))
@@ -430,6 +518,21 @@ async def support_messages(m):
         return
     if m.text and m.text.startswith("/"):
         return
+    if m.from_user.id in TOPUP_INPUT and m.text:
+        TOPUP_INPUT.discard(m.from_user.id)
+        try:
+            amount=round(float(m.text.replace(",", ".")),2)
+            if not math.isfinite(amount) or amount<10 or amount>100000:raise ValueError()
+            with db() as c:
+                ensure_user_row(c,m.from_user.id)
+                rid=c.execute("INSERT INTO topup_requests(user_id,amount) VALUES(?,?)",(m.from_user.id,amount)).lastrowid
+            if ADMIN:
+                uname="@"+m.from_user.username if m.from_user.username else "не указан"
+                keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Принять",callback_data=f"topup:approve:{rid}"),InlineKeyboardButton(text="❌ Отклонить",callback_data=f"topup:reject:{rid}")]])
+                await bot.send_message(ADMIN,f"💳 Заявка на пополнение #{rid}\nПокупатель: {m.from_user.full_name}\nUsername: {uname}\nTelegram ID: {m.from_user.id}\nСумма: {amount:.2f} ₽",reply_markup=keyboard)
+            return await m.answer(f"Заявка #{rid} на {amount:.2f} ₽ отправлена администратору. Баланс пополнится после подтверждения.")
+        except Exception:
+            return await m.answer("Введи корректную сумму от 10 до 100 000 ₽.")
     touch(m.from_user)
     if blocked(m.from_user.id):
         return
@@ -474,6 +577,9 @@ def verified_user(req):
 
 def ensure_user_row(c,uid):
     c.execute("INSERT OR IGNORE INTO users(id,username,name) VALUES(?,?,?)",(uid,"","Покупатель"))
+
+def db_user(uid):
+    with db() as c:return c.execute("SELECT username,name FROM users WHERE id=?",(uid,)).fetchone()
 
 async def api_account(req):
     uid=verified_user(req)
@@ -539,7 +645,10 @@ async def api_checkout(req):
             c.execute("UPDATE users SET balance=balance-? WHERE id=?",(total,uid))
             c.execute("INSERT INTO balance_transactions(user_id,amount,type,description,order_id) VALUES(?,?,'purchase',?,?)",(uid,-total,f"Оплата заказа #{oid}",oid))
         if ADMIN:
-            try:await bot.send_message(ADMIN,f"🛒 Новый заказ #{oid}\nПокупатель: {uid}\nСумма: {total:.2f} ₽\nУправление: /orders")
+            try:
+                user_row=db_user(uid)
+                details="\n".join(f"• {p['title']} × {qty} — {line:.2f} ₽" for p,qty,unit,line in rows)
+                await bot.send_message(ADMIN,f"🛒 <b>НОВЫЙ ЗАКАЗ #{oid}</b>\n\nПокупатель: {user_row['name'] or 'Покупатель'}\nUsername: {'@'+user_row['username'] if user_row['username'] else 'не указан'}\nTelegram ID: <code>{uid}</code>\n\n{details}\n\n<b>Итого: {total:.2f} ₽</b>\nОплата с баланса. Статус: Новый",parse_mode="HTML")
             except Exception:logging.exception("Order notification failed")
         return web.json_response({"ok":True,"order_id":oid,"total":total})
     except (ValueError,TypeError) as e:return web.json_response({"message":str(e)},status=400)
