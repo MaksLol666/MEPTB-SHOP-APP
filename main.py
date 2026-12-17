@@ -17,7 +17,9 @@ APP_VERSION="20261217-2"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
-DATA_DIR=Path('db')
+BASE_DIR=Path(__file__).resolve().parent
+DATA_DIR=BASE_DIR/'data'
+DB_PATH=DATA_DIR/'meptb_shop.db'
 IMAGE_DIR=DATA_DIR/'product_images'
 ASSET_DIR=DATA_DIR/'store_assets'
 MAX_IMAGE_SIZE=15*1024*1024
@@ -47,7 +49,8 @@ def compress_image(raw):
         raise ValueError("Не удалось обработать изображение. Попробуй JPG, PNG или WEBP.") from exc
 
 def db():
-    c=sqlite3.connect("meptb_shop.db")
+    DATA_DIR.mkdir(parents=True,exist_ok=True)
+    c=sqlite3.connect(str(DB_PATH))
     c.row_factory=sqlite3.Row
     c.execute("PRAGMA foreign_keys=ON")
     return c
@@ -824,7 +827,7 @@ async def no_cache(req,handler):
     return response
 
 async def index_page(req):
-    return web.FileResponse(Path("webapp/index.html").resolve(),headers={"Cache-Control":"no-store, no-cache, must-revalidate, max-age=0","Pragma":"no-cache","Expires":"0"})
+    return web.FileResponse(BASE_DIR/"webapp"/"index.html",headers={"Cache-Control":"no-store, no-cache, must-revalidate, max-age=0","Pragma":"no-cache","Expires":"0"})
 
 async def health(req):
     return web.json_response({"ok":True})
@@ -850,7 +853,7 @@ async def webserver():
     app.router.add_static("/media/",str(IMAGE_DIR.resolve()),show_index=False)
     app.router.add_get("/health",health)
     app.router.add_get("/",index_page)
-    app.router.add_static("/",str(Path("webapp").resolve()),show_index=True)
+    app.router.add_static("/",str(BASE_DIR/"webapp"),show_index=True)
     logging.info("Mini App web server listening on 0.0.0.0:%s; public URL=%s",PORT,URL)
     runner=web.AppRunner(app)
     await runner.setup()
