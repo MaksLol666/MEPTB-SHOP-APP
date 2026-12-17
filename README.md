@@ -68,3 +68,13 @@ The initial Brawl Stars and OpenAI catalogs are seeded automatically. Their cate
 - The edit form allows changing category, title, description, price, stock, and optionally replacing the image.
 - Leaving the image field empty preserves the current product image.
 - Product updates use an authenticated admin-only endpoint and update the existing SQLite row, preserving its product ID.
+
+
+## Cart, wallet and order management
+- Buyers can add active products to the cart, adjust quantities, and submit checkout using their account balance.
+- The checkout API revalidates products, quantities, stock and current store commission on the server, then creates an order and debits the wallet in one SQLite transaction.
+- Account page shows balance, order history and balance transaction history.
+- Balance top-ups are manual requests: the administrator receives a Telegram notification and approves or rejects the request from the Mini App admin panel.
+- Admin order management supports new, processing, completed and cancelled statuses. Cancelling an order refunds the wallet and restores finite stock.
+- No payment provider is connected yet. A manual top-up request is not proof of payment; approve it only after independently receiving funds.
+- Database migrations add wallet balance and order/transaction tables without deleting existing users or products.
