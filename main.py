@@ -112,7 +112,7 @@ def kb(uid):
     rows=[]
     if URL.startswith("https://") and "YOUR-DOMAIN" not in URL:
         rows.append([InlineKeyboardButton(text="✨ Открыть Mini App",web_app=WebAppInfo(url=APP_URL))])
-    rows += [[InlineKeyboardButton(text="🛍 Каталог",callback_data="catalogs"),InlineKeyboardButton(text="🛒 Корзина",callback_data="pollcart")],[InlineKeyboardButton(text="💳 Баланс",callback_data="balance"),InlineKeyboardButton(text="🟢 Пополнить",callback_data="topup_start")],[InlineKeyboardButton(text="🎧 Поддержка",callback_data="support")]]
+    rows += [[InlineKeyboardButton(text="🛍 Каталог",callback_data="catalogs"),InlineKeyboardButton(text="🛒 Корзина",callback_data="pollcart")],[InlineKeyboardButton(text="💳 Баланс",callback_data="balance"),InlineKeyboardButton(text="Пополнить баланс",callback_data="topup_start",style="success")],[InlineKeyboardButton(text="🎧 Поддержка",callback_data="support")]]
     if isadmin(uid):
         rows.append([InlineKeyboardButton(text="⚙️ Админ-панель",callback_data="admin")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -293,7 +293,7 @@ async def polling_balance(q):
         row=c.execute("SELECT balance FROM users WHERE id=?",(q.from_user.id,)).fetchone()
         tx=c.execute("SELECT amount,description FROM balance_transactions WHERE user_id=? ORDER BY id DESC LIMIT 5",(q.from_user.id,)).fetchall()
     history="\n".join(f"• {x['description']}: {x['amount']:+.2f} ₽" for x in tx) or "Операций пока нет."
-    await q.message.edit_text(f"💳 <b>Баланс:</b> {float(row['balance'] or 0):.2f} ₽\n\n<b>Последние операции</b>\n{history}",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🟢 Пополнить баланс",callback_data="topup_start")],[InlineKeyboardButton(text="⬅️ Назад",callback_data="home")]]),parse_mode="HTML")
+    await q.message.edit_text(f"💳 <b>Баланс:</b> {float(row['balance'] or 0):.2f} ₽\n\n<b>Последние операции</b>\n{history}",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Пополнить баланс",callback_data="topup_start",style="success")],[InlineKeyboardButton(text="⬅️ Назад",callback_data="home")]]),parse_mode="HTML")
     await q.answer()
 
 TOPUP_INPUT=set()
