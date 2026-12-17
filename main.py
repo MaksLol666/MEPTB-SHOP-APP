@@ -13,7 +13,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261217-1"
+APP_VERSION="20261217-2"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -485,7 +485,7 @@ async def api_checkout(req):
             for pid,qty in quantities.items():
                 p=c.execute("SELECT p.*,c.title category FROM products p JOIN categories c ON c.id=p.category_id WHERE p.id=? AND p.active=1",(pid,)).fetchone()
                 if not p:raise ValueError("Один из товаров больше недоступен.")
-                if p["stock"]>0 and p["stock"]<qty:raise ValueError("Недостаточно остатка товара: "+p["title"])
+                if p["stock"]!=0 and p["stock"]<qty:raise ValueError("Недостаточно остатка товара: "+p["title"])
                 unit=round(float(p["price"])+commission,2);line=round(unit*qty,2);total+=line
                 rows.append((p,qty,unit,line))
             total=round(total,2)
@@ -494,7 +494,7 @@ async def api_checkout(req):
             cur=c.execute("INSERT INTO orders(user_id,status,total) VALUES(?,'new',?)",(uid,total));oid=cur.lastrowid
             for p,qty,unit,line in rows:
                 c.execute("INSERT INTO order_items(order_id,product_id,title,unit_price,quantity,line_total) VALUES(?,?,?,?,?,?)",(oid,p["id"],p["title"],unit,qty,line))
-                if p["stock"]>0:c.execute("UPDATE products SET stock=stock-? WHERE id=?",(qty,p["id"]))
+                if p["stock"]!=0:c.execute("UPDATE products SET stock=CASE WHEN stock=? THEN -1 ELSE stock-? END WHERE id=?",(qty,qty,p["id"]))
             c.execute("UPDATE users SET balance=balance-? WHERE id=?",(total,uid))
             c.execute("INSERT INTO balance_transactions(user_id,amount,type,description,order_id) VALUES(?,?,'purchase',?,?)",(uid,-total,f"Оплата заказа #{oid}",oid))
         if ADMIN:
@@ -528,7 +528,7 @@ async def api_admin_order_status(req):
                 c.execute("UPDATE users SET balance=balance+? WHERE id=?",(o["total"],o["user_id"]))
                 c.execute("INSERT INTO balance_transactions(user_id,amount,type,description,order_id) VALUES(?,?,'refund',?,?)",(o["user_id"],o["total"],f"Возврат за отменённый заказ #{oid}",oid))
                 for x in c.execute("SELECT product_id,quantity FROM order_items WHERE order_id=?",(oid,)).fetchall():
-                    c.execute("UPDATE products SET stock=stock+? WHERE id=? AND stock>0",(x["quantity"],x["product_id"]))
+                    c.execute("UPDATE products SET stock=CASE WHEN stock=-1 THEN ? ELSE stock+? END WHERE id=? AND stock!=0",(x["quantity"],x["quantity"],x["product_id"]))
             c.execute("UPDATE orders SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",(status,oid))
             user_id=o["user_id"]
         try:await bot.send_message(user_id,{"processing":f"Заказ #{oid} принят в работу.","completed":f"Заказ #{oid} выполнен. Спасибо за покупку!","cancelled":f"Заказ #{oid} отменён, средства возвращены на баланс."}[status])
