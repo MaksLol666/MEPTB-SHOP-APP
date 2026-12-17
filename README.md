@@ -50,7 +50,7 @@ The initial Brawl Stars and OpenAI catalogs are seeded automatically. Their cate
 - Main admin can open **Управление магазином** inside the Mini App.
 - In **Оформление**, the admin can upload the store logo, home banner, welcome text, and images for existing catalogs, categories, and products.
 - In **Товары**, the admin can create products and upload product images.
-- Store branding assets are saved in `db/store_assets/`; product images are saved in `db/product_images/`. Both directories and the SQLite database must persist across container restarts and deployments.
+- Store branding assets are saved in `data/store_assets/`; product images are saved in `data/product_images/`. Both directories and the SQLite database must persist across container restarts and deployments.
 - The app automatically adds a SQLite migration for `image_url` columns on existing catalogs and categories.
 
 
@@ -60,7 +60,7 @@ The initial Brawl Stars and OpenAI catalogs are seeded automatically. Their cate
 - Uploaded product, catalog, category, logo, and banner images are automatically normalized to WebP using Pillow.
 - Image processing applies EXIF orientation, preserves aspect ratio, resizes only when a side exceeds 1800 px, and uses high-quality WebP encoding (quality 88, with a smaller fallback if needed).
 - Uploads accept source files up to 15 MB; optimized WebP output is limited to 5 MB.
-- Install Pillow through `requirements.txt` when deploying. The host must persist `meptb_shop.db`, `db/product_images/`, and `db/store_assets/`.
+- Install Pillow through `requirements.txt` when deploying. The host must persist `data/meptb_shop.db`, `data/product_images/`, and `data/store_assets/`.
 
 
 ## Editing existing products
