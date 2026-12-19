@@ -13,7 +13,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261219-9"
+APP_VERSION="20261219-10"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -842,7 +842,8 @@ async def api_admin_stats(req):
         recent=[dict(x) for x in c.execute("SELECT date(created_at) day,COUNT(*) orders,COALESCE(SUM(total),0) revenue FROM orders WHERE status!='cancelled' GROUP BY date(created_at) ORDER BY day DESC LIMIT 14").fetchall()]
         cancelled=c.execute("SELECT COUNT(*) n,COALESCE(SUM(total),0) amount FROM orders WHERE status='cancelled'").fetchone()
         referrals=c.execute("SELECT COUNT(*) n,COALESCE(SUM(amount),0) amount FROM referral_rewards").fetchone()
-    return web.json_response({"users":users["n"],"buyers":buyers["n"],"new_users_today":new_users_today["n"],"new_users_30d":new_users_30d["n"],"repeat_buyers":repeat_buyers["n"],"referral_reward":float(c.execute("SELECT value FROM settings WHERE key='referral_reward'").fetchone()[0]),"orders":total["n"],"revenue":float(total["revenue"] or 0),"completed_orders":completed["n"],"completed_revenue":float(completed["revenue"] or 0),"today":{"orders":today["n"],"revenue":float(today["revenue"] or 0)},"last30":{"orders":month["n"],"revenue":float(month["revenue"] or 0)},"cancelled":{"orders":cancelled["n"],"amount":float(cancelled["amount"] or 0)},"referrals":{"count":referrals["n"],"paid":float(referrals["amount"] or 0)},"popular":popular,"daily":recent})
+        referral_reward=float(c.execute("SELECT value FROM settings WHERE key='referral_reward'").fetchone()[0])
+    return web.json_response({"users":users["n"],"buyers":buyers["n"],"new_users_today":new_users_today["n"],"new_users_30d":new_users_30d["n"],"repeat_buyers":repeat_buyers["n"],"referral_reward":referral_reward,"orders":total["n"],"revenue":float(total["revenue"] or 0),"completed_orders":completed["n"],"completed_revenue":float(completed["revenue"] or 0),"today":{"orders":today["n"],"revenue":float(today["revenue"] or 0)},"last30":{"orders":month["n"],"revenue":float(month["revenue"] or 0)},"cancelled":{"orders":cancelled["n"],"amount":float(cancelled["amount"] or 0)},"referrals":{"count":referrals["n"],"paid":float(referrals["amount"] or 0)},"popular":popular,"daily":recent})
 
 async def api_admin_settings(req):
     uid=verified_user(req)
