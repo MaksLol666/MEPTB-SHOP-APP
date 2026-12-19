@@ -70,6 +70,7 @@ def init():
         CREATE TABLE IF NOT EXISTS balance_transactions(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,amount REAL NOT NULL,type TEXT NOT NULL,description TEXT NOT NULL,order_id INTEGER,created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS topup_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,amount REAL NOT NULL,status TEXT NOT NULL DEFAULT 'pending',created_at TEXT DEFAULT CURRENT_TIMESTAMP,processed_at TEXT DEFAULT NULL,FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS polling_cart(user_id INTEGER NOT NULL,product_id INTEGER NOT NULL,quantity INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(user_id,product_id),FOREIGN KEY(user_id) REFERENCES users(id),FOREIGN KEY(product_id) REFERENCES products(id));
+        CREATE TABLE IF NOT EXISTS cart_items(user_id INTEGER NOT NULL,product_id INTEGER NOT NULL,quantity INTEGER NOT NULL DEFAULT 1 CHECK(quantity BETWEEN 1 AND 99),updated_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,product_id),FOREIGN KEY(user_id) REFERENCES users(id));
 
         CREATE TABLE IF NOT EXISTS catalogs(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT UNIQUE,emoji TEXT);
         CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY AUTOINCREMENT,catalog_id INTEGER,title TEXT,emoji TEXT,FOREIGN KEY(catalog_id) REFERENCES catalogs(id) ON DELETE CASCADE);
@@ -93,6 +94,7 @@ def init():
             cols={row[1] for row in c.execute(f"PRAGMA table_info({table})").fetchall()}
             if 'image_url' not in cols:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN image_url TEXT DEFAULT ''")
+        c.execute("INSERT OR IGNORE INTO cart_items(user_id,product_id,quantity) SELECT user_id,product_id,MIN(99,MAX(1,quantity)) FROM polling_cart")
         if not c.execute("SELECT id FROM catalogs LIMIT 1").fetchone():
             c.execute("INSERT INTO catalogs(title,emoji) VALUES('Brawl Stars','🎮'),('OpenAI','🤖')")
 
@@ -218,16 +220,16 @@ async def polling_add_cart(q):
     with db() as c:
         p=c.execute("SELECT id,stock FROM products WHERE id=? AND active=1",(pid,)).fetchone()
         if not p:return await q.answer("Товар недоступен.",show_alert=True)
-        row=c.execute("SELECT quantity FROM polling_cart WHERE user_id=? AND product_id=?",(q.from_user.id,pid)).fetchone()
+        row=c.execute("SELECT quantity FROM cart_items WHERE user_id=? AND product_id=?",(q.from_user.id,pid)).fetchone()
         qty=(row["quantity"] if row else 0)+1
         if p["stock"]!=0 and qty>p["stock"]:return await q.answer("Больше нет в наличии.",show_alert=True)
-        c.execute("INSERT INTO polling_cart(user_id,product_id,quantity) VALUES(?,?,1) ON CONFLICT(user_id,product_id) DO UPDATE SET quantity=quantity+1",(q.from_user.id,pid))
+        c.execute("INSERT INTO cart_items(user_id,product_id,quantity,updated_at) VALUES(?,?,1,CURRENT_TIMESTAMP) ON CONFLICT(user_id,product_id) DO UPDATE SET quantity=quantity+1,updated_at=CURRENT_TIMESTAMP",(q.from_user.id,pid))
     await q.answer("Добавлено в корзину.")
 
 @dp.callback_query(F.data=="pollcart")
 async def polling_cart_view(q):
     with db() as c:
-        rows=c.execute("SELECT p.id,p.title,p.price,p.stock,pc.quantity FROM polling_cart pc JOIN products p ON p.id=pc.product_id WHERE pc.user_id=? AND p.active=1 ORDER BY p.id",(q.from_user.id,)).fetchall()
+        rows=c.execute("SELECT p.id,p.title,p.price,p.stock,pc.quantity FROM cart_items pc JOIN products p ON p.id=pc.product_id WHERE pc.user_id=? AND p.active=1 ORDER BY p.id",(q.from_user.id,)).fetchall()
         st={x["key"]:x["value"] for x in c.execute("SELECT key,value FROM settings WHERE key IN ('fee','rate')").fetchall()}
     fee=float(st.get("fee","0.90"))*float(st.get("rate","0"))
     total=sum((float(x["price"])+fee)*x["quantity"] for x in rows)
@@ -245,10 +247,10 @@ async def polling_cart_view(q):
 async def polling_cart_minus(q):
     pid=int(q.data.split(":")[1])
     with db() as c:
-        row=c.execute("SELECT quantity FROM polling_cart WHERE user_id=? AND product_id=?",(q.from_user.id,pid)).fetchone()
+        row=c.execute("SELECT quantity FROM cart_items WHERE user_id=? AND product_id=?",(q.from_user.id,pid)).fetchone()
         if row:
-            if row["quantity"]<=1:c.execute("DELETE FROM polling_cart WHERE user_id=? AND product_id=?",(q.from_user.id,pid))
-            else:c.execute("UPDATE polling_cart SET quantity=quantity-1 WHERE user_id=? AND product_id=?",(q.from_user.id,pid))
+            if row["quantity"]<=1:c.execute("DELETE FROM cart_items WHERE user_id=? AND product_id=?",(q.from_user.id,pid))
+            else:c.execute("UPDATE cart_items SET quantity=quantity-1,updated_at=CURRENT_TIMESTAMP WHERE user_id=? AND product_id=?",(q.from_user.id,pid))
     await polling_cart_view(q)
 
 @dp.callback_query(F.data=="pollcheckout")
@@ -257,7 +259,7 @@ async def polling_checkout(q):
     if blocked(uid):return await q.answer("Доступ ограничен.",show_alert=True)
     try:
         with db() as c:
-            items=c.execute("SELECT p.*,pc.quantity FROM polling_cart pc JOIN products p ON p.id=pc.product_id WHERE pc.user_id=? AND p.active=1",(uid,)).fetchall()
+            items=c.execute("SELECT p.*,pc.quantity FROM cart_items pc JOIN products p ON p.id=pc.product_id WHERE pc.user_id=? AND p.active=1",(uid,)).fetchall()
             if not items:raise ValueError("Корзина пуста.")
             st={x["key"]:x["value"] for x in c.execute("SELECT key,value FROM settings WHERE key IN ('fee','rate')").fetchall()}
             fee=float(st.get("fee","0.90"))*float(st.get("rate","0"))
@@ -272,9 +274,11 @@ async def polling_checkout(q):
             for p,qty,unit,line in lines:
                 c.execute("INSERT INTO order_items(order_id,product_id,title,unit_price,quantity,line_total) VALUES(?,?,?,?,?,?)",(oid,p["id"],p["title"],unit,qty,line))
                 if p["stock"]!=0:c.execute("UPDATE products SET stock=CASE WHEN stock=? THEN -1 ELSE stock-? END WHERE id=?",(qty,qty,p["id"]))
-            c.execute("UPDATE users SET balance=balance-? WHERE id=?",(total,uid))
+            c.execute("UPDATE users SET balance=balance-? WHERE id=? AND balance>=?",(total,uid,total))
+            if c.execute("SELECT changes()").fetchone()[0]!=1:raise ValueError("Недостаточно средств для оплаты.")
             c.execute("INSERT INTO balance_transactions(user_id,amount,type,description,order_id) VALUES(?,?,'purchase',?,?)",(uid,-total,f"Оплата заказа #{oid}",oid))
-            c.execute("DELETE FROM polling_cart WHERE user_id=?",(uid,))
+            c.execute("DELETE FROM cart_items WHERE user_id=?",(uid,))
+            c.execute("DELETE FROM cart_items WHERE user_id=?",(uid,))
         uname="@"+q.from_user.username if q.from_user.username else "не указан"
         details="\n".join(f"• {p['title']} × {qty} — {line:.2f} ₽" for p,qty,unit,line in lines)
         if ADMIN:
@@ -615,13 +619,17 @@ async def api_create_topup(req):
         return web.json_response({"ok":True,"request_id":rid,"message":"Заявка отправлена администратору. Баланс пополнится после подтверждения."})
     except (ValueError,TypeError) as e:return web.json_response({"message":str(e)},status=400)
 
-async def api_checkout(req):
+async def api_cart(req):
     uid=verified_user(req)
     if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
     if blocked(uid):return web.json_response({"message":"Доступ ограничен."},status=403)
+    if req.method=="GET":
+        with db() as c:
+            rows=[dict(x) for x in c.execute("SELECT product_id,quantity FROM cart_items WHERE user_id=? ORDER BY product_id",(uid,)).fetchall()]
+        return web.json_response({"items":rows})
     try:
         body=await req.json();items=body.get("items",[])
-        if not isinstance(items,list) or not items or len(items)>50:raise ValueError("Корзина пуста или содержит слишком много позиций.")
+        if not isinstance(items,list) or len(items)>50:raise ValueError("Некорректная корзина.")
         quantities={}
         for item in items:
             pid=int(item.get("product_id",0));qty=int(item.get("quantity",0))
@@ -629,7 +637,27 @@ async def api_checkout(req):
             quantities[pid]=quantities.get(pid,0)+qty
         if any(q>99 for q in quantities.values()):raise ValueError("Максимум 99 единиц одного товара.")
         with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            for pid,qty in quantities.items():
+                p=c.execute("SELECT stock,active FROM products WHERE id=?",(pid,)).fetchone()
+                if not p or not p["active"]:raise ValueError("Один из товаров больше недоступен.")
+                if p["stock"]!=0 and qty>p["stock"]:raise ValueError("Недостаточно остатка товара.")
+            c.execute("DELETE FROM cart_items WHERE user_id=?",(uid,))
+            for pid,qty in quantities.items():
+                c.execute("INSERT INTO cart_items(user_id,product_id,quantity,updated_at) VALUES(?,?,?,CURRENT_TIMESTAMP)",(uid,pid,qty))
+        return web.json_response({"ok":True})
+    except (ValueError,TypeError) as e:return web.json_response({"message":str(e)},status=400)
+
+async def api_checkout(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
+    if blocked(uid):return web.json_response({"message":"Доступ ограничен."},status=403)
+    try:
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
             ensure_user_row(c,uid)
+            quantities={int(x["product_id"]):int(x["quantity"]) for x in c.execute("SELECT product_id,quantity FROM cart_items WHERE user_id=?",(uid,)).fetchall()}
+            if not quantities:raise ValueError("Корзина пуста.")
             st={x["key"]:x["value"] for x in c.execute("SELECT * FROM settings WHERE key IN ('fee','rate')").fetchall()}
             commission=round(float(st.get("fee","0.90"))*float(st.get("rate","0")),2)
             rows=[];total=0
@@ -641,7 +669,7 @@ async def api_checkout(req):
                 rows.append((p,qty,unit,line))
             total=round(total,2)
             bal=float(c.execute("SELECT balance FROM users WHERE id=?",(uid,)).fetchone()["balance"] or 0)
-            if bal<total:return web.json_response({"message":f"Недостаточно средств. Нужно {total:.2f} ₽, баланс {bal:.2f} ₽.","required":total,"balance":bal},status=402)
+            if bal<total:raise ValueError(f"Недостаточно средств. Нужно {total:.2f} ₽, баланс {bal:.2f} ₽.")
             cur=c.execute("INSERT INTO orders(user_id,status,total) VALUES(?,'new',?)",(uid,total));oid=cur.lastrowid
             for p,qty,unit,line in rows:
                 c.execute("INSERT INTO order_items(order_id,product_id,title,unit_price,quantity,line_total) VALUES(?,?,?,?,?,?)",(oid,p["id"],p["title"],unit,qty,line))
@@ -994,6 +1022,8 @@ async def webserver():
     app.router.add_get("/api/catalog",api_catalog)
     app.router.add_get("/api/account",api_account)
     app.router.add_post("/api/topups",api_create_topup)
+    app.router.add_get("/api/cart",api_cart)
+    app.router.add_post("/api/cart",api_cart)
     app.router.add_post("/api/checkout",api_checkout)
     app.router.add_get("/api/admin/orders",api_admin_orders)
     app.router.add_post("/api/admin/orders/status",api_admin_order_status)
