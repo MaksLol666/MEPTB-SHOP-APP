@@ -1,0 +1,30 @@
+name: Validate store code
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Check Python syntax
+        run: python -m py_compile main.py
+      - name: Check Mini App JavaScript syntax
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          html = Path("webapp/index.html").read_text(encoding="utf-8")
+          start = html.index("<script>") + len("<script>")
+          end = html.rindex("</script>")
+          Path("/tmp/mini-app.js").write_text(html[start:end], encoding="utf-8")
+          PY
+          node --check /tmp/mini-app.js
