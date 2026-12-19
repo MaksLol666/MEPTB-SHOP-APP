@@ -13,7 +13,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261219-5"
+APP_VERSION="20261219-6"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -139,7 +139,7 @@ async def start(m):
             referrer=int(start_arg[1][4:])
             if referrer!=m.from_user.id:
                 with db() as c:
-                    c.execute("UPDATE users SET referred_by=? WHERE id=? AND referred_by IS NULL AND NOT EXISTS(SELECT 1 FROM orders WHERE user_id=?)",(referrer,m.from_user.id,m.from_user.id))
+                    c.execute("UPDATE users SET referred_by=? WHERE id=? AND referred_by IS NULL AND NOT EXISTS(SELECT 1 FROM orders WHERE user_id=?) AND EXISTS(SELECT 1 FROM users WHERE id=?)",(referrer,m.from_user.id,m.from_user.id,referrer))
         except (ValueError,TypeError):pass
     if blocked(m.from_user.id):
         return await m.answer("⛔ Доступ ограничен.")
@@ -322,7 +322,6 @@ async def polling_favorites(q):
 async def polling_fav_remove(q):
     pid=int(q.data.split(":")[1])
     with db() as c:c.execute("DELETE FROM favorites WHERE user_id=? AND product_id=?",(q.from_user.id,pid))
-    await q.answer("Удалено из избранного.")
     await polling_favorites(q)
 
 @dp.callback_query(F.data.startswith("favadd:"))
