@@ -677,6 +677,7 @@ async def api_checkout(req):
             c.execute("UPDATE users SET balance=balance-? WHERE id=? AND balance>=?",(total,uid,total))
             if c.execute("SELECT changes()").fetchone()[0]!=1:raise ValueError("Недостаточно средств для оплаты.")
             c.execute("INSERT INTO balance_transactions(user_id,amount,type,description,order_id) VALUES(?,?,'purchase',?,?)",(uid,-total,f"Оплата заказа #{oid}",oid))
+            c.execute("DELETE FROM cart_items WHERE user_id=?",(uid,))
         if ADMIN:
             try:
                 user_row=db_user(uid)
