@@ -259,6 +259,7 @@ async def polling_checkout(q):
     if blocked(uid):return await q.answer("Доступ ограничен.",show_alert=True)
     try:
         with db() as c:
+            c.execute("BEGIN IMMEDIATE")
             items=c.execute("SELECT p.*,pc.quantity FROM cart_items pc JOIN products p ON p.id=pc.product_id WHERE pc.user_id=? AND p.active=1",(uid,)).fetchall()
             if not items:raise ValueError("Корзина пуста.")
             st={x["key"]:x["value"] for x in c.execute("SELECT key,value FROM settings WHERE key IN ('fee','rate')").fetchall()}
@@ -277,7 +278,6 @@ async def polling_checkout(q):
             c.execute("UPDATE users SET balance=balance-? WHERE id=? AND balance>=?",(total,uid,total))
             if c.execute("SELECT changes()").fetchone()[0]!=1:raise ValueError("Недостаточно средств для оплаты.")
             c.execute("INSERT INTO balance_transactions(user_id,amount,type,description,order_id) VALUES(?,?,'purchase',?,?)",(uid,-total,f"Оплата заказа #{oid}",oid))
-            c.execute("DELETE FROM cart_items WHERE user_id=?",(uid,))
             c.execute("DELETE FROM cart_items WHERE user_id=?",(uid,))
         uname="@"+q.from_user.username if q.from_user.username else "не указан"
         details="\n".join(f"• {p['title']} × {qty} — {line:.2f} ₽" for p,qty,unit,line in lines)
@@ -674,7 +674,8 @@ async def api_checkout(req):
             for p,qty,unit,line in rows:
                 c.execute("INSERT INTO order_items(order_id,product_id,title,unit_price,quantity,line_total) VALUES(?,?,?,?,?,?)",(oid,p["id"],p["title"],unit,qty,line))
                 if p["stock"]!=0:c.execute("UPDATE products SET stock=CASE WHEN stock=? THEN -1 ELSE stock-? END WHERE id=?",(qty,qty,p["id"]))
-            c.execute("UPDATE users SET balance=balance-? WHERE id=?",(total,uid))
+            c.execute("UPDATE users SET balance=balance-? WHERE id=? AND balance>=?",(total,uid,total))
+            if c.execute("SELECT changes()").fetchone()[0]!=1:raise ValueError("Недостаточно средств для оплаты.")
             c.execute("INSERT INTO balance_transactions(user_id,amount,type,description,order_id) VALUES(?,?,'purchase',?,?)",(uid,-total,f"Оплата заказа #{oid}",oid))
         if ADMIN:
             try:
