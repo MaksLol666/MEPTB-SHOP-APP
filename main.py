@@ -13,7 +13,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261219-4"
+APP_VERSION="20261219-5"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -421,12 +421,10 @@ async def order_status_command(m):
     p=(m.text or "").split()
     if len(p)!=3 or not p[1].isdigit() or p[2] not in ("processing","executing","completed","cancelled"):
         return await m.answer("Формат: /orderstatus ID processing|executing|completed|cancelled")
-    body={"order_id":int(p[1]),"status":p[2]}
-    class DummyRequest:
-        headers={}
-        async def json(self):return body
-    # Keep status transitions and referral rewards in one shared implementation.
-    await m.answer("Статус заказа меняется через админ-панель Mini App. Команда доступна в следующем обновлении.")
+    try:
+        result=await change_order_status(int(p[1]),p[2])
+        await m.answer("✅ Статус заказа обновлён."+ (f" Реферальная награда: {result['referral_reward']:.2f} ₽." if result.get("referral_reward") else ""))
+    except ValueError as exc:await m.answer(str(exc))
 
 @dp.message(Command("broadcast"))
 async def broadcast_command(m):
@@ -851,12 +849,13 @@ async def api_admin_settings(req):
 async def run_broadcast(bid,message=None):
     with db() as c:
         job=c.execute("SELECT * FROM broadcasts WHERE id=?",(bid,)).fetchone()
-        ids=[x["id"] for x in c.execute("SELECT id FROM users ORDER BY id").fetchall()]
+        total=c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        ids=[x["id"] for x in c.execute("SELECT u.id FROM users u WHERE NOT EXISTS(SELECT 1 FROM broadcast_logs l WHERE l.broadcast_id=? AND l.user_id=u.id) ORDER BY u.id",(bid,)).fetchall()]
     if not job:return
     message=message or job["message"];photo=job["photo_url"] or "";button_text=job["button_text"] or "";button_url=job["button_url"] or ""
     markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=button_text[:40],url=button_url)]]) if button_text and button_url.startswith("https://") else None
-    with db() as c:c.execute("UPDATE broadcasts SET status='sending',total=? WHERE id=?",(len(ids),bid))
-    sent=failed=0
+    sent=int(job["sent"] or 0);failed=int(job["failed"] or 0)
+    with db() as c:c.execute("UPDATE broadcasts SET status='sending',total=? WHERE id=?",(total,bid))
     for target in ids:
         try:
             if photo.startswith("https://"):
@@ -1300,6 +1299,8 @@ async def main():
             logging.exception("Could not configure Telegram Mini App menu button")
     else:
         logging.warning("WEBAPP_URL is not a public HTTPS URL: %r",URL)
+    with db() as c:pending=[x["id"] for x in c.execute("SELECT id FROM broadcasts WHERE status IN ('queued','sending') ORDER BY id").fetchall()]
+    for bid in pending:asyncio.create_task(run_broadcast(bid))
     rate_task=asyncio.create_task(rate_updater())
     try:
         await dp.start_polling(bot)
