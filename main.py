@@ -13,7 +13,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261219-3"
+APP_VERSION="20261219-4"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -73,7 +73,7 @@ def init():
         CREATE TABLE IF NOT EXISTS cart_items(user_id INTEGER NOT NULL,product_id INTEGER NOT NULL,quantity INTEGER NOT NULL DEFAULT 1 CHECK(quantity BETWEEN 1 AND 99),updated_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,product_id),FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS favorites(user_id INTEGER NOT NULL,product_id INTEGER NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,product_id));
         CREATE TABLE IF NOT EXISTS referral_rewards(id INTEGER PRIMARY KEY AUTOINCREMENT,referrer_id INTEGER NOT NULL,invited_user_id INTEGER NOT NULL,order_id INTEGER NOT NULL UNIQUE,amount REAL NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(invited_user_id));
-        CREATE TABLE IF NOT EXISTS broadcasts(id INTEGER PRIMARY KEY AUTOINCREMENT,admin_id INTEGER NOT NULL,message TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'queued',total INTEGER NOT NULL DEFAULT 0,sent INTEGER NOT NULL DEFAULT 0,failed INTEGER NOT NULL DEFAULT 0,created_at TEXT DEFAULT CURRENT_TIMESTAMP,finished_at TEXT);
+        CREATE TABLE IF NOT EXISTS broadcasts(id INTEGER PRIMARY KEY AUTOINCREMENT,admin_id INTEGER NOT NULL,message TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'queued',total INTEGER NOT NULL DEFAULT 0,sent INTEGER NOT NULL DEFAULT 0,failed INTEGER NOT NULL DEFAULT 0,created_at TEXT DEFAULT CURRENT_TIMESTAMP,finished_at TEXT,photo_url TEXT DEFAULT '',button_text TEXT DEFAULT '',button_url TEXT DEFAULT '');
         CREATE TABLE IF NOT EXISTS broadcast_logs(id INTEGER PRIMARY KEY AUTOINCREMENT,broadcast_id INTEGER NOT NULL,user_id INTEGER NOT NULL,status TEXT NOT NULL,error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(broadcast_id,user_id));
 
         CREATE TABLE IF NOT EXISTS catalogs(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT UNIQUE,emoji TEXT);
@@ -90,6 +90,9 @@ def init():
         c.execute("INSERT OR IGNORE INTO settings VALUES('rate_source','CBR')")
         c.execute("INSERT OR IGNORE INTO settings VALUES('referral_reward','50')")
         c.execute("INSERT OR IGNORE INTO settings VALUES('broadcast_enabled','1')")
+        broadcast_cols={row[1] for row in c.execute("PRAGMA table_info(broadcasts)").fetchall()}
+        for col in ("photo_url","button_text","button_url"):
+            if col not in broadcast_cols:c.execute(f"ALTER TABLE broadcasts ADD COLUMN {col} TEXT DEFAULT ''")
         c.execute("INSERT OR IGNORE INTO settings VALUES('welcome_text','👋 Добро пожаловать в MËPTB Shop! Выбирай игру и нужный товар.')")
         c.execute("INSERT OR IGNORE INTO settings VALUES('store_logo','')")
         c.execute("INSERT OR IGNORE INTO settings VALUES('store_banner','')")
@@ -832,7 +835,7 @@ async def api_admin_stats(req):
         recent=[dict(x) for x in c.execute("SELECT date(created_at) day,COUNT(*) orders,COALESCE(SUM(total),0) revenue FROM orders WHERE status!='cancelled' GROUP BY date(created_at) ORDER BY day DESC LIMIT 14").fetchall()]
         cancelled=c.execute("SELECT COUNT(*) n,COALESCE(SUM(total),0) amount FROM orders WHERE status='cancelled'").fetchone()
         referrals=c.execute("SELECT COUNT(*) n,COALESCE(SUM(amount),0) amount FROM referral_rewards").fetchone()
-    return web.json_response({"users":users["n"],"buyers":buyers["n"],"orders":total["n"],"revenue":float(total["revenue"] or 0),"completed_orders":completed["n"],"completed_revenue":float(completed["revenue"] or 0),"today":{"orders":today["n"],"revenue":float(today["revenue"] or 0)},"last30":{"orders":month["n"],"revenue":float(month["revenue"] or 0)},"cancelled":{"orders":cancelled["n"],"amount":float(cancelled["amount"] or 0)},"referrals":{"count":referrals["n"],"paid":float(referrals["amount"] or 0)},"popular":popular,"daily":recent})
+    return web.json_response({"users":users["n"],"buyers":buyers["n"],"referral_reward":float(c.execute("SELECT value FROM settings WHERE key='referral_reward'").fetchone()[0]),"orders":total["n"],"revenue":float(total["revenue"] or 0),"completed_orders":completed["n"],"completed_revenue":float(completed["revenue"] or 0),"today":{"orders":today["n"],"revenue":float(today["revenue"] or 0)},"last30":{"orders":month["n"],"revenue":float(month["revenue"] or 0)},"cancelled":{"orders":cancelled["n"],"amount":float(cancelled["amount"] or 0)},"referrals":{"count":referrals["n"],"paid":float(referrals["amount"] or 0)},"popular":popular,"daily":recent})
 
 async def api_admin_settings(req):
     uid=verified_user(req)
@@ -845,13 +848,21 @@ async def api_admin_settings(req):
         return web.json_response({"ok":True,"referral_reward":reward})
     except (ValueError,TypeError) as e:return web.json_response({"message":str(e)},status=400)
 
-async def run_broadcast(bid,message):
-    with db() as c:ids=[x["id"] for x in c.execute("SELECT id FROM users WHERE banned=0 ORDER BY id").fetchall()]
+async def run_broadcast(bid,message=None):
+    with db() as c:
+        job=c.execute("SELECT * FROM broadcasts WHERE id=?",(bid,)).fetchone()
+        ids=[x["id"] for x in c.execute("SELECT id FROM users ORDER BY id").fetchall()]
+    if not job:return
+    message=message or job["message"];photo=job["photo_url"] or "";button_text=job["button_text"] or "";button_url=job["button_url"] or ""
+    markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=button_text[:40],url=button_url)]]) if button_text and button_url.startswith("https://") else None
     with db() as c:c.execute("UPDATE broadcasts SET status='sending',total=? WHERE id=?",(len(ids),bid))
     sent=failed=0
     for target in ids:
         try:
-            await bot.send_message(target,message,disable_web_page_preview=True)
+            if photo.startswith("https://"):
+                await bot.send_photo(target,photo,caption=message[:1024],reply_markup=markup)
+                if len(message)>1024:await bot.send_message(target,message[1024:],disable_web_page_preview=True)
+            else:await bot.send_message(target,message,reply_markup=markup,disable_web_page_preview=True)
             sent+=1;status="sent";error=None
         except Exception as exc:
             failed+=1;status="failed";error=str(exc)[:300]
@@ -867,9 +878,13 @@ async def api_admin_broadcast(req):
     if not isadmin(uid):return web.json_response({"message":"Недостаточно прав."},status=403)
     try:
         body=await req.json();message=str(body.get("message","")).strip()
+        photo=str(body.get("photo_url","")).strip();button_text=str(body.get("button_text","")).strip();button_url=str(body.get("button_url","")).strip()
         if not message or len(message)>4000:raise ValueError("Текст рассылки должен быть от 1 до 4000 символов.")
+        if photo and not photo.startswith("https://"):raise ValueError("Ссылка на изображение должна начинаться с https://.")
+        if button_text and (not button_url.startswith("https://") or len(button_text)>40):raise ValueError("Для кнопки укажи текст до 40 символов и HTTPS-ссылку.")
+        if button_url and not button_text:raise ValueError("Укажи текст кнопки.")
         with db() as c:
-            cur=c.execute("INSERT INTO broadcasts(admin_id,message,status) VALUES(?,?,'queued')",(uid,message));bid=cur.lastrowid
+            cur=c.execute("INSERT INTO broadcasts(admin_id,message,status,photo_url,button_text,button_url) VALUES(?,?,'queued',?,?,?)",(uid,message,photo,button_text,button_url));bid=cur.lastrowid
         asyncio.create_task(run_broadcast(bid,message))
         return web.json_response({"ok":True,"broadcast_id":bid})
     except (ValueError,TypeError) as e:return web.json_response({"message":str(e)},status=400)
@@ -891,44 +906,50 @@ async def api_admin_orders(req):
             d=dict(o);d["items"]=[dict(x) for x in c.execute("SELECT title,unit_price,quantity,line_total FROM order_items WHERE order_id=?",(o["id"],)).fetchall()];orders.append(d)
     return web.json_response({"orders":orders})
 
+async def change_order_status(oid,status):
+    if status not in ("processing","executing","completed","cancelled"):raise ValueError("Недопустимый статус.")
+    reward_info=None
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        o=c.execute("SELECT * FROM orders WHERE id=?",(oid,)).fetchone()
+        if not o:raise ValueError("Заказ не найден.")
+        if o["status"] in ("completed","cancelled"):raise ValueError("Заказ уже закрыт.")
+        allowed={"new":("processing","cancelled"),"processing":("executing","completed","cancelled"),"executing":("completed","cancelled")}
+        if status not in allowed.get(o["status"],()):raise ValueError("Недопустимый переход статуса заказа.")
+        if status=="cancelled":
+            c.execute("UPDATE users SET balance=balance+? WHERE id=?",(o["total"],o["user_id"]))
+            c.execute("INSERT INTO balance_transactions(user_id,amount,type,description,order_id) VALUES(?,?,'refund',?,?)",(o["user_id"],o["total"],f"Возврат за отменённый заказ #{oid}",oid))
+            for x in c.execute("SELECT product_id,quantity FROM order_items WHERE order_id=?",(oid,)).fetchall():
+                c.execute("UPDATE products SET stock=CASE WHEN stock=-1 THEN ? ELSE stock+? END WHERE id=? AND stock!=0",(x["quantity"],x["quantity"],x["product_id"]))
+        c.execute("UPDATE orders SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",(status,oid))
+        if status=="completed":
+            invited=c.execute("SELECT referred_by FROM users WHERE id=?",(o["user_id"],)).fetchone()
+            if invited and invited["referred_by"] and not c.execute("SELECT 1 FROM referral_rewards WHERE invited_user_id=?",(o["user_id"],)).fetchone():
+                setting=c.execute("SELECT value FROM settings WHERE key='referral_reward'").fetchone()
+                reward=round(float(setting["value"] if setting else 0),2)
+                if reward>0 and invited["referred_by"]!=o["user_id"]:
+                    c.execute("INSERT OR IGNORE INTO referral_rewards(referrer_id,invited_user_id,order_id,amount) VALUES(?,?,?,?)",(invited["referred_by"],o["user_id"],oid,reward))
+                    if c.execute("SELECT changes()").fetchone()[0]==1:
+                        c.execute("UPDATE users SET balance=balance+? WHERE id=?",(reward,invited["referred_by"]))
+                        c.execute("INSERT INTO balance_transactions(user_id,amount,type,description,order_id) VALUES(?,?,'referral',?,?)",(invited["referred_by"],reward,f"Реферальная награда за первую выполненную покупку пользователя {o['user_id']}",oid))
+                        reward_info=(invited["referred_by"],reward)
+        user_id=o["user_id"]
+    messages={"processing":f"Заказ #{oid} принят в работу.","executing":f"Заказ #{oid}: выполняем ваш заказ.","completed":f"Заказ #{oid} выполнен. Спасибо за покупку!","cancelled":f"Заказ #{oid} отменён, средства возвращены на баланс."}
+    try:await bot.send_message(user_id,messages[status])
+    except Exception:logging.exception("Could not notify customer about order status")
+    if reward_info:
+        try:await bot.send_message(reward_info[0],f"🎉 Твой реферал совершил первую выполненную покупку! На баланс начислено {reward_info[1]:.2f} ₽.")
+        except Exception:logging.exception("Referral reward notification failed")
+    return {"ok":True,"referral_reward":reward_info[1] if reward_info else 0}
+
 async def api_admin_order_status(req):
     uid=verified_user(req)
     if uid is None:return web.json_response({"message":"Не удалось проверить Telegram."},status=401)
     if not isadmin(uid):return web.json_response({"message":"Недостаточно прав."},status=403)
     try:
         body=await req.json();oid=int(body.get("order_id",0));status=str(body.get("status",""))
-        if status not in ("processing","executing","completed","cancelled"):raise ValueError("Недопустимый статус.")
-        reward_info=None
-        with db() as c:
-            c.execute("BEGIN IMMEDIATE")
-            o=c.execute("SELECT * FROM orders WHERE id=?",(oid,)).fetchone()
-            if not o:return web.json_response({"message":"Заказ не найден."},status=404)
-            if o["status"] in ("completed","cancelled"):raise ValueError("Заказ уже закрыт.")
-            if status=="cancelled":
-                c.execute("UPDATE users SET balance=balance+? WHERE id=?",(o["total"],o["user_id"]))
-                c.execute("INSERT INTO balance_transactions(user_id,amount,type,description,order_id) VALUES(?,?,'refund',?,?)",(o["user_id"],o["total"],f"Возврат за отменённый заказ #{oid}",oid))
-                for x in c.execute("SELECT product_id,quantity FROM order_items WHERE order_id=?",(oid,)).fetchall():
-                    c.execute("UPDATE products SET stock=CASE WHEN stock=-1 THEN ? ELSE stock+? END WHERE id=? AND stock!=0",(x["quantity"],x["quantity"],x["product_id"]))
-            c.execute("UPDATE orders SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",(status,oid))
-            if status=="completed":
-                invited=c.execute("SELECT referred_by FROM users WHERE id=?",(o["user_id"],)).fetchone()
-                if invited and invited["referred_by"] and not c.execute("SELECT 1 FROM referral_rewards WHERE invited_user_id=?",(o["user_id"],)).fetchone():
-                    setting=c.execute("SELECT value FROM settings WHERE key='referral_reward'").fetchone()
-                    reward=round(float(setting["value"] if setting else 0),2)
-                    if reward>0 and invited["referred_by"]!=o["user_id"]:
-                        c.execute("INSERT OR IGNORE INTO referral_rewards(referrer_id,invited_user_id,order_id,amount) VALUES(?,?,?,?)",(invited["referred_by"],o["user_id"],oid,reward))
-                        if c.execute("SELECT changes()").fetchone()[0]==1:
-                            c.execute("UPDATE users SET balance=balance+? WHERE id=?",(reward,invited["referred_by"]))
-                            c.execute("INSERT INTO balance_transactions(user_id,amount,type,description,order_id) VALUES(?,?,'referral',?,?)",(invited["referred_by"],reward,f"Реферальная награда за первую выполненную покупку пользователя {o['user_id']}",oid))
-                            reward_info=(invited["referred_by"],reward)
-            user_id=o["user_id"]
-        messages={"processing":f"Заказ #{oid} принят в работу.","executing":f"Заказ #{oid}: выполняем ваш заказ.","completed":f"Заказ #{oid} выполнен. Спасибо за покупку!","cancelled":f"Заказ #{oid} отменён, средства возвращены на баланс."}
-        try:await bot.send_message(user_id,messages[status])
-        except Exception:logging.exception("Could not notify customer about order status")
-        if reward_info:
-            try:await bot.send_message(reward_info[0],f"🎉 Твой реферал совершил первую выполненную покупку! На баланс начислено {reward_info[1]:.2f} ₽.")
-            except Exception:logging.exception("Referral reward notification failed")
-        return web.json_response({"ok":True,"referral_reward":reward_info[1] if reward_info else 0})
+        result=await change_order_status(oid,status)
+        return web.json_response(result)
     except (ValueError,TypeError) as e:return web.json_response({"message":str(e)},status=400)
 
 async def api_admin_topups(req):
