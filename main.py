@@ -82,7 +82,7 @@ def init():
     with db() as c:
         c.executescript("""
         CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT,name TEXT,banned INTEGER DEFAULT 0,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-        CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'new',total REAL NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,admin_note TEXT DEFAULT '',FOREIGN KEY(user_id) REFERENCES users(id));
+        CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'new',total REAL NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,admin_note TEXT DEFAULT '',email TEXT DEFAULT '',FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS order_items(id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL,product_id INTEGER NOT NULL,title TEXT NOT NULL,unit_price REAL NOT NULL,quantity INTEGER NOT NULL,line_total REAL NOT NULL,FOREIGN KEY(order_id) REFERENCES orders(id));
         CREATE TABLE IF NOT EXISTS balance_transactions(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,amount REAL NOT NULL,type TEXT NOT NULL,description TEXT NOT NULL,order_id INTEGER,created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS topup_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,amount REAL NOT NULL,status TEXT NOT NULL DEFAULT 'pending',created_at TEXT DEFAULT CURRENT_TIMESTAMP,processed_at TEXT DEFAULT NULL,FOREIGN KEY(user_id) REFERENCES users(id));
@@ -100,6 +100,8 @@ def init():
         CREATE TABLE IF NOT EXISTS ticket_messages(id INTEGER PRIMARY KEY AUTOINCREMENT,ticket_id INTEGER NOT NULL,admin_message_id INTEGER NOT NULL,user_message_id INTEGER NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(admin_message_id));
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);
         """)
+        order_cols={row[1] for row in c.execute("PRAGMA table_info(orders)").fetchall()}
+        if "email" not in order_cols:c.execute("ALTER TABLE orders ADD COLUMN email TEXT DEFAULT ''")
         c.execute("INSERT OR IGNORE INTO settings VALUES('fee',?)",(os.getenv("COMMISSION_USD","0.90"),))
         c.execute("INSERT OR IGNORE INTO settings VALUES('rate',?)",(os.getenv("USD_RUB_RATE","84.45"),))
         c.execute("INSERT OR IGNORE INTO settings VALUES('rate_updated_at','')")
@@ -302,6 +304,11 @@ async def polling_cart_minus(q):
 async def polling_checkout(q):
     uid=q.from_user.id;touch(q.from_user)
     if blocked(uid):return await q.answer("Доступ ограничен.",show_alert=True)
+    POLL_EMAIL_INPUT.add(uid)
+    await q.message.answer("📧 Для оформления заказа отправь Gmail, на который сотрудник магазина сможет запросить код подтверждения.\n\nПример: playername@gmail.com\nОтправь только адрес почты.")
+    await q.answer()
+    return
+    if blocked(uid):return await q.answer("Доступ ограничен.",show_alert=True)
     try:
         with db() as c:
             c.execute("BEGIN IMMEDIATE")
@@ -317,7 +324,7 @@ async def polling_checkout(q):
                 unit=round(float(p["price"])+fee,2);line=round(unit*qty,2);total+=line;lines.append((p,qty,unit,line))
             total=round(total,2);bal=float(c.execute("SELECT balance FROM users WHERE id=?",(uid,)).fetchone()["balance"] or 0)
             if bal<total:raise ValueError(f"Недостаточно средств. Нужно {total:.2f} ₽, баланс {bal:.2f} ₽. Пополни баланс через меню.")
-            cur=c.execute("INSERT INTO orders(user_id,status,total) VALUES(?,'new',?)",(uid,total));oid=cur.lastrowid
+            cur=c.execute("INSERT INTO orders(user_id,status,total,email) VALUES(?,'new',?,?)",(uid,total,email));oid=cur.lastrowid
             for p,qty,unit,line in lines:
                 c.execute("INSERT INTO order_items(order_id,product_id,title,unit_price,quantity,line_total) VALUES(?,?,?,?,?,?)",(oid,p["id"],p["title"],unit,qty,line))
                 if p["stock"]!=0:
@@ -393,6 +400,11 @@ async def polling_balance(q):
     await q.answer()
 
 TOPUP_INPUT=set()
+POLL_EMAIL_INPUT=set()
+import re
+
+def valid_gmail(value):
+    return bool(re.fullmatch(r'[a-z0-9][a-z0-9._%+-]{0,63}@gmail\\.com',str(value or '').strip().lower()))
 @dp.callback_query(F.data=="topup_start")
 async def polling_topup_start(q):
     TOPUP_INPUT.add(q.from_user.id)
@@ -658,6 +670,42 @@ async def support_messages(m):
         return
     if m.text and m.text.startswith("/"):
         return
+    if m.from_user.id in POLL_EMAIL_INPUT and m.text:
+        email=m.text.strip().lower()
+        if not valid_gmail(email):return await m.answer("❌ Нужен корректный Gmail, например playername@gmail.com. Попробуй ещё раз.")
+        POLL_EMAIL_INPUT.discard(m.from_user.id)
+        try:
+            with db() as c:
+                c.execute("BEGIN IMMEDIATE")
+                archive_unavailable_products(c)
+                items=c.execute("SELECT p.*,pc.quantity FROM cart_items pc JOIN products p ON p.id=pc.product_id WHERE pc.user_id=? AND p.active=1 AND "+product_available_clause(),(m.from_user.id,)).fetchall()
+                if not items:raise ValueError("Корзина пуста или товары больше недоступны.")
+                st={x["key"]:x["value"] for x in c.execute("SELECT key,value FROM settings WHERE key IN ('fee','rate')").fetchall()}
+                fee=float(st.get('fee','0.90'))*float(st.get('rate','0'));total=0;lines=[]
+                for p in items:
+                    qty=int(p['quantity'])
+                    if p['stock']!=0 and p['stock']<qty:raise ValueError("Недостаточно остатка: "+p['title'])
+                    unit=round(float(p['price'])+fee,2);line=round(unit*qty,2);total+=line;lines.append((p,qty,unit,line))
+                total=round(total,2);bal=float(c.execute("SELECT balance FROM users WHERE id=?",(m.from_user.id,)).fetchone()['balance'] or 0)
+                if bal<total:raise ValueError(f"Недостаточно средств. Нужно {total:.2f} ₽, баланс {bal:.2f} ₽.")
+                oid=c.execute("INSERT INTO orders(user_id,status,total,email) VALUES(?,'new',?,?)",(m.from_user.id,total,email)).lastrowid
+                for p,qty,unit,line in lines:
+                    c.execute("INSERT INTO order_items(order_id,product_id,title,unit_price,quantity,line_total) VALUES(?,?,?,?,?,?)",(oid,p['id'],p['title'],unit,qty,line))
+                    if p['stock']!=0:
+                        c.execute("UPDATE products SET stock=CASE WHEN stock=? THEN -1 ELSE stock-? END WHERE id=?",(qty,qty,p['id']))
+                        c.execute("UPDATE products SET active=0 WHERE id=? AND stock=-1",(p['id'],))
+                c.execute("UPDATE users SET balance=balance-? WHERE id=? AND balance>=?",(total,m.from_user.id,total))
+                if c.execute("SELECT changes()").fetchone()[0]!=1:raise ValueError("Недостаточно средств для оплаты.")
+                c.execute("INSERT INTO balance_transactions(user_id,amount,type,description,order_id) VALUES(?,?,'purchase',?,?)",(m.from_user.id,-total,f"Оплата заказа #{oid}",oid))
+                c.execute("DELETE FROM cart_items WHERE user_id=?",(m.from_user.id,))
+            details="\\n".join(f"• {p['title']} × {qty} — {line:.2f} ₽" for p,qty,unit,line in lines)
+            if ADMIN:
+                try:await bot.send_message(ADMIN,f"🛒 <b>НОВЫЙ ЗАКАЗ #{oid}</b>\\n\\nПокупатель: {m.from_user.full_name}\\nUsername: {'@'+m.from_user.username if m.from_user.username else 'не указан'}\\nTelegram ID: <code>{m.from_user.id}</code>\\n📧 Gmail: <code>{email}</code>\\n\\n{details}\\n\\n<b>Итого: {total:.2f} ₽</b>\\nСтатус: Новый",parse_mode='HTML')
+                except Exception:logging.exception('Polling order notification failed')
+            return await m.answer(f"✅ Заказ #{oid} оформлен! Gmail: {email}. Администратор получил заказ.")
+        except ValueError as exc:
+            POLL_EMAIL_INPUT.discard(m.from_user.id)
+            return await m.answer(str(exc))
     if m.from_user.id in TOPUP_INPUT and m.text:
         TOPUP_INPUT.discard(m.from_user.id)
         try:
@@ -785,6 +833,8 @@ async def api_checkout(req):
     if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
     if blocked(uid):return web.json_response({"message":"Доступ ограничен."},status=403)
     try:
+        body=await req.json();email=str(body.get('email','')).strip().lower()
+        if not valid_gmail(email):raise ValueError('Укажи корректный Gmail, например playername@gmail.com.')
         with db() as c:
             c.execute("BEGIN IMMEDIATE")
             ensure_user_row(c,uid)
@@ -815,7 +865,7 @@ async def api_checkout(req):
             try:
                 user_row=db_user(uid)
                 details="\n".join(f"• {p['title']} × {qty} — {line:.2f} ₽" for p,qty,unit,line in rows)
-                await bot.send_message(ADMIN,f"🛒 <b>НОВЫЙ ЗАКАЗ #{oid}</b>\n\nПокупатель: {user_row['name'] or 'Покупатель'}\nUsername: {'@'+user_row['username'] if user_row['username'] else 'не указан'}\nTelegram ID: <code>{uid}</code>\n\n{details}\n\n<b>Итого: {total:.2f} ₽</b>\nОплата с баланса. Статус: Новый",parse_mode="HTML")
+                await bot.send_message(ADMIN,f"🛒 <b>НОВЫЙ ЗАКАЗ #{oid}</b>\n\nПокупатель: {user_row['name'] or 'Покупатель'}\n📧 Gmail: <code>{email}</code>\nUsername: {'@'+user_row['username'] if user_row['username'] else 'не указан'}\nTelegram ID: <code>{uid}</code>\n\n{details}\n\n<b>Итого: {total:.2f} ₽</b>\nОплата с баланса. Статус: Новый",parse_mode="HTML")
             except Exception:logging.exception("Order notification failed")
         return web.json_response({"ok":True,"order_id":oid,"total":total})
     except (ValueError,TypeError) as e:return web.json_response({"message":str(e)},status=400)
