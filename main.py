@@ -13,7 +13,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261219-7"
+APP_VERSION="20261219-8"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -410,12 +410,14 @@ async def stats_command(m):
     if not isadmin(m.from_user.id):return
     with db() as c:
         users=c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        new_users=c.execute("SELECT COUNT(*) FROM users WHERE date(created_at)=date('now')").fetchone()[0]
+        repeat_buyers=c.execute("SELECT COUNT(*) FROM (SELECT user_id FROM orders WHERE status!='cancelled' GROUP BY user_id HAVING COUNT(*)>1)").fetchone()[0]
         orders=c.execute("SELECT COUNT(*) FROM orders WHERE status!='cancelled'").fetchone()[0]
         revenue=c.execute("SELECT COALESCE(SUM(total),0) FROM orders WHERE status!='cancelled'").fetchone()[0]
         completed=c.execute("SELECT COUNT(*) FROM orders WHERE status='completed'").fetchone()[0]
         cancelled=c.execute("SELECT COUNT(*) FROM orders WHERE status='cancelled'").fetchone()[0]
         rewards=c.execute("SELECT COALESCE(SUM(amount),0) FROM referral_rewards").fetchone()[0]
-    await m.answer(f"📊 <b>Статистика MËPTB Shop</b>\nПользователи: {users}\nЗаказы (без отменённых): {orders}\nВыполнено: {completed}\nОтменено: {cancelled}\nОборот: {float(revenue):.2f} ₽\nРеферальные выплаты: {float(rewards):.2f} ₽",parse_mode="HTML")
+    await m.answer(f"📊 <b>Статистика MËPTB Shop</b>\nПользователи: {users} · Новые сегодня: {new_users}\nПовторные покупатели: {repeat_buyers}\nЗаказы (без отменённых): {orders}\nВыполнено: {completed}\nОтменено: {cancelled}\nОборот: {float(revenue):.2f} ₽\nРеферальные выплаты: {float(rewards):.2f} ₽",parse_mode="HTML")
 
 @dp.message(Command("orderstatus"))
 async def order_status_command(m):
@@ -431,12 +433,15 @@ async def order_status_command(m):
 @dp.message(Command("broadcast"))
 async def broadcast_command(m):
     if not isadmin(m.from_user.id):return
-    if not (m.text or "").partition(" ")[2].strip():
-        return await m.answer("Формат: /broadcast текст рассылки")
-    message=(m.text or "").partition(" ")[2].strip()
-    if len(message)>4000:return await m.answer("Максимум 4000 символов.")
+    raw=(m.text or "").partition(" ")[2].strip()
+    if not raw:return await m.answer("Формат: /broadcast текст | текст кнопки | HTTPS-ссылка | HTTPS-фото")
+    parts=[x.strip() for x in raw.split("|",3)]
+    message=parts[0];button_text=parts[1] if len(parts)>1 else "";button_url=parts[2] if len(parts)>2 else "";photo_url=parts[3] if len(parts)>3 else ""
+    if not message or len(message)>4000:return await m.answer("Текст должен быть от 1 до 4000 символов.")
+    if button_text and not button_url.startswith("https://"):return await m.answer("Для кнопки нужна HTTPS-ссылка.")
+    if photo_url and not photo_url.startswith("https://"):return await m.answer("Ссылка на фото должна начинаться с https://.")
     with db() as c:
-        bid=c.execute("INSERT INTO broadcasts(admin_id,message,status) VALUES(?,?,'queued')",(m.from_user.id,message)).lastrowid
+        bid=c.execute("INSERT INTO broadcasts(admin_id,message,status,photo_url,button_text,button_url) VALUES(?,?,'queued',?,?,?)",(m.from_user.id,message,photo_url,button_text,button_url)).lastrowid
     asyncio.create_task(run_broadcast(bid,message))
     await m.answer(f"📨 Рассылка #{bid} поставлена в очередь. Статус можно посмотреть в Mini App → Рассылка.")
 
