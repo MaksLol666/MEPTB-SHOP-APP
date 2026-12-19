@@ -13,7 +13,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261219-8"
+APP_VERSION="20261219-9"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -103,7 +103,6 @@ def init():
             c.execute("ALTER TABLE users ADD COLUMN referred_by INTEGER DEFAULT NULL")
         if "created_at" not in user_cols:
             c.execute("ALTER TABLE users ADD COLUMN created_at TEXT")
-            c.execute("UPDATE users SET created_at=CURRENT_TIMESTAMP WHERE created_at IS NULL")
         for table in ('catalogs','categories'):
             cols={row[1] for row in c.execute(f"PRAGMA table_info({table})").fetchall()}
             if 'image_url' not in cols:
