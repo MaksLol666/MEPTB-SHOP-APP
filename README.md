@@ -1,4 +1,4 @@
-# MËPTB Shop — prototype 0.1
+# MËPTB Shop — Telegram store
 
 Polling Telegram bot + Telegram Mini App backed by one SQLite database.
 
@@ -10,6 +10,10 @@ Polling Telegram bot + Telegram Mini App backed by one SQLite database.
 - Support ticket forwarding for text and media, with admin replies by replying directly to a forwarded customer message.
 - Responsive dark purple Mini App.
 - Telegram WebApp initData HMAC validation on the API.
+- Shared persistent cart between polling bot and Mini App.
+- Favorites, buyer order and wallet history, and order status tracking.
+- Referral links with one-time reward after the invited user's first completed order; reward is credited to the referrer's main balance.
+- Admin sales analytics and queued broadcasts to all registered users (text, optional HTTPS image and URL button).
 
 ## Setup
 1. Python 3.11+
@@ -37,7 +41,9 @@ The initial Brawl Stars and OpenAI catalogs are seeded automatically. Their cate
 
 ## Prototype limitations
 - USD/RUB is refreshed automatically from the Central Bank of Russia XML feed on startup and every 6 hours. If CBR is unavailable, the last saved rate remains in use. The Mini App admin page displays the rate source and synchronization time. `/setrate` can set a temporary manual rate until the next successful CBR refresh.
-- Ordering, payment processing, stock reservation, and a full admin UI inside the Mini App are not implemented yet.
+- No external payment provider is connected: checkout uses the internal wallet balance and manual top-up approval.
+- Referral reward defaults to 50 RUB and can be changed or disabled (0 RUB) in Mini App admin → Statistics.
+- Broadcasts include every registered Telegram user; users who blocked the bot are counted as delivery failures. Queued/in-progress broadcasts resume after a process restart.
 - Mini App and polling bot read/write the same SQLite database. Admins can create products in the Mini App; products become visible in the polling catalog immediately.
 - The Mini App admin page includes category selection, title, description, RUB price, stock (0 = unlimited), and optional HTTPS image URL.
 - Admin Mini App API requests validate Telegram WebApp initData and enforce ADMIN_ID server-side.
@@ -78,3 +84,11 @@ The initial Brawl Stars and OpenAI catalogs are seeded automatically. Their cate
 - Admin order management supports new, processing, completed and cancelled statuses. Cancelling an order refunds the wallet and restores finite stock.
 - No payment provider is connected yet. A manual top-up request is not proof of payment; approve it only after independently receiving funds.
 - Database migrations add wallet balance and order/transaction tables without deleting existing users or products.
+
+
+## Store growth and operations
+- Main menu in the polling bot includes Favorites, My Purchases and Referrals.
+- /stats shows a compact all-time report; Mini App admin → Statistics shows all-time, today, 30-day and daily sales, popular products, cancellations and referral payouts.
+- /broadcast TEXT starts a text broadcast from the polling bot. Mini App admin → Broadcast supports text, an optional HTTPS image URL and an optional HTTPS URL button, with sent/failed counters.
+- Admin order status flow: new → processing → executing → completed. Cancellation refunds the buyer and restores finite stock. A referral reward is issued only once, when an invited user's order first reaches completed.
+- Referral reward amount is configurable by the main admin; the default is 50 RUB and 0 disables rewards.
