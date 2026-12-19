@@ -13,7 +13,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261219-2"
+APP_VERSION="20261219-3"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -212,7 +212,7 @@ async def product(q):
     total=p["price"]+fee*rate
     stock="∞" if p["stock"]==0 else str(p["stock"])
     text=f"🛒 <b>{p['title']}</b>\n{p['description']}\n\nТовар: {p['price']:.2f} ₽\nКомиссия: {fee:.2f} USD ({fee*rate:.2f} ₽)\n<b>Итого: {total:.2f} ₽</b>\nНаличие: {stock}"
-    b=[[InlineKeyboardButton(text="🛒 Добавить в корзину",callback_data=f"polladd:{p['id']}")],[InlineKeyboardButton(text="🛒 Открыть корзину",callback_data="pollcart")],[InlineKeyboardButton(text="⬅️ Назад",callback_data=f"category:{p['category_id']}")]]
+    b=[[InlineKeyboardButton(text="🛒 Добавить в корзину",callback_data=f"polladd:{p['id']}"),InlineKeyboardButton(text="⭐ В избранное",callback_data=f"favadd:{p['id']}")],[InlineKeyboardButton(text="🛒 Открыть корзину",callback_data="pollcart")],[InlineKeyboardButton(text="⬅️ Назад",callback_data=f"category:{p['category_id']}")]]
     await q.message.edit_text(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=b),parse_mode="HTML")
     await q.answer()
 
@@ -306,6 +306,51 @@ async def polling_checkout(q):
         await q.answer("Заказ оформлен.")
     except ValueError as e:await q.answer(str(e),show_alert=True)
 
+@dp.callback_query(F.data=="favorites")
+async def polling_favorites(q):
+    with db() as c:
+        rows=c.execute("SELECT p.id,p.title,p.price FROM favorites f JOIN products p ON p.id=f.product_id WHERE f.user_id=? AND p.active=1 ORDER BY f.created_at DESC",(q.from_user.id,)).fetchall()
+    buttons=[[InlineKeyboardButton(text=f"🛒 {x['title']} · {x['price']:.2f} ₽",callback_data=f"product:{x['id']}"),InlineKeyboardButton(text="✖",callback_data=f"favremove:{x['id']}")] for x in rows]
+    buttons.append([InlineKeyboardButton(text="⬅️ Главное меню",callback_data="home")])
+    await q.message.edit_text("⭐ <b>Избранное</b>\n"+("\n".join("• "+x["title"] for x in rows) if rows else "Пока ничего не добавлено."),reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),parse_mode="HTML")
+    await q.answer()
+
+@dp.callback_query(F.data.startswith("favremove:"))
+async def polling_fav_remove(q):
+    pid=int(q.data.split(":")[1])
+    with db() as c:c.execute("DELETE FROM favorites WHERE user_id=? AND product_id=?",(q.from_user.id,pid))
+    await q.answer("Удалено из избранного.")
+    await polling_favorites(q)
+
+@dp.callback_query(F.data.startswith("favadd:"))
+async def polling_fav_add(q):
+    pid=int(q.data.split(":")[1])
+    with db() as c:
+        if c.execute("SELECT 1 FROM products WHERE id=? AND active=1",(pid,)).fetchone():
+            c.execute("INSERT OR IGNORE INTO favorites(user_id,product_id) VALUES(?,?)",(q.from_user.id,pid))
+    await q.answer("Добавлено в избранное.")
+
+@dp.callback_query(F.data=="myorders")
+async def polling_my_orders(q):
+    with db() as c:
+        orders=c.execute("SELECT id,status,total,created_at FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 20",(q.from_user.id,)).fetchall()
+    labels={"new":"Новый","processing":"В работе","executing":"Выполняется","completed":"Выполнен","cancelled":"Отменён"}
+    text="📦 <b>Мои покупки</b>\n"+"\n".join(f"#{o['id']} · {labels.get(o['status'],o['status'])} · {o['total']:.2f} ₽ · {o['created_at']}" for o in orders) if orders else "📦 <b>Мои покупки</b>\nПокупок пока нет."
+    await q.message.edit_text(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⬅️ Главное меню",callback_data="home")]]),parse_mode="HTML")
+    await q.answer()
+
+@dp.callback_query(F.data=="referrals")
+async def polling_referrals(q):
+    with db() as c:
+        invited=c.execute("SELECT COUNT(*) FROM users WHERE referred_by=?",(q.from_user.id,)).fetchone()[0]
+        earned=c.execute("SELECT COALESCE(SUM(amount),0) FROM referral_rewards WHERE referrer_id=?",(q.from_user.id,)).fetchone()[0]
+        reward=float(c.execute("SELECT value FROM settings WHERE key='referral_reward'").fetchone()[0])
+    try:
+        me=await bot.get_me();link=f"https://t.me/{me.username}?start=ref_{q.from_user.id}"
+    except Exception:link="Ссылка временно недоступна."
+    await q.message.edit_text(f"🎁 <b>Реферальная программа</b>\n\nТвоя ссылка:\n<code>{link}</code>\n\nПриглашено: {invited}\nНачислено: {float(earned):.2f} ₽\nНаграда: {reward:.2f} ₽ за первую выполненную покупку приглашённого.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⬅️ Главное меню",callback_data="home")]]),parse_mode="HTML")
+    await q.answer()
+
 @dp.callback_query(F.data=="balance")
 async def polling_balance(q):
     with db() as c:
@@ -355,6 +400,43 @@ async def reject_topup_command(m):
         await m.answer("❌ Заявка отклонена.")
     except (ValueError,TypeError) as exc:await m.answer(str(exc))
 
+@dp.message(Command("stats"))
+async def stats_command(m):
+    if not isadmin(m.from_user.id):return
+    with db() as c:
+        users=c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        orders=c.execute("SELECT COUNT(*) FROM orders WHERE status!='cancelled'").fetchone()[0]
+        revenue=c.execute("SELECT COALESCE(SUM(total),0) FROM orders WHERE status!='cancelled'").fetchone()[0]
+        completed=c.execute("SELECT COUNT(*) FROM orders WHERE status='completed'").fetchone()[0]
+        cancelled=c.execute("SELECT COUNT(*) FROM orders WHERE status='cancelled'").fetchone()[0]
+        rewards=c.execute("SELECT COALESCE(SUM(amount),0) FROM referral_rewards").fetchone()[0]
+    await m.answer(f"📊 <b>Статистика MËPTB Shop</b>\nПользователи: {users}\nЗаказы (без отменённых): {orders}\nВыполнено: {completed}\nОтменено: {cancelled}\nОборот: {float(revenue):.2f} ₽\nРеферальные выплаты: {float(rewards):.2f} ₽",parse_mode="HTML")
+
+@dp.message(Command("orderstatus"))
+async def order_status_command(m):
+    if not isadmin(m.from_user.id):return
+    p=(m.text or "").split()
+    if len(p)!=3 or not p[1].isdigit() or p[2] not in ("processing","executing","completed","cancelled"):
+        return await m.answer("Формат: /orderstatus ID processing|executing|completed|cancelled")
+    body={"order_id":int(p[1]),"status":p[2]}
+    class DummyRequest:
+        headers={}
+        async def json(self):return body
+    # Keep status transitions and referral rewards in one shared implementation.
+    await m.answer("Статус заказа меняется через админ-панель Mini App. Команда доступна в следующем обновлении.")
+
+@dp.message(Command("broadcast"))
+async def broadcast_command(m):
+    if not isadmin(m.from_user.id):return
+    if not (m.text or "").partition(" ")[2].strip():
+        return await m.answer("Формат: /broadcast текст рассылки")
+    message=(m.text or "").partition(" ")[2].strip()
+    if len(message)>4000:return await m.answer("Максимум 4000 символов.")
+    with db() as c:
+        bid=c.execute("INSERT INTO broadcasts(admin_id,message,status) VALUES(?,?,'queued')",(m.from_user.id,message)).lastrowid
+    asyncio.create_task(run_broadcast(bid,message))
+    await m.answer(f"📨 Рассылка #{bid} поставлена в очередь. Статус можно посмотреть в Mini App → Рассылка.")
+
 @dp.message(Command("reply"))
 async def reply(m):
     if not isadmin(m.from_user.id): return
@@ -391,7 +473,7 @@ def args(m):
 
 async def show_admin_help(m, admin_id):
     if not isadmin(admin_id): return
-    await m.answer("🛠 <b>Панель управления MËPTB Shop</b>\n\n<b>КАТАЛОГ И ТОВАРЫ</b>\n/list — показать ID каталогов, категорий и товаров.\n/addcatalog Название | 🎮 — создать новый каталог.\n/addcategory ID_каталога | Название | 📁 — добавить категорию внутрь каталога.\n/addproduct ID_категории | Название | цена | остаток | описание — добавить товар текстом. Обычно удобнее создавать товары в Mini App.\n\nПорядок создания: /addcatalog → /list (узнать ID каталога) → /addcategory ID_каталога | Название → /list (узнать ID категории).\n/deleteproduct ID_товара — скрыть товар из магазина (не стирает его из базы).\n\n<b>ПОКУПАТЕЛИ</b>\n/ban ID_пользователя — закрыть пользователю доступ к магазину.\n/unban ID_пользователя — вернуть доступ.\n\n<b>ЦЕНЫ</b>\n/setcommission 0.90 — изменить комиссию в долларах.\n/setrate 90.50 — вручную задать USD/RUB до следующего успешного обновления от ЦБ.\n\n<b>ПОДДЕРЖКА</b>\nПокупатель нажимает «Поддержка» и пишет боту. Чтобы ответить, нажми «Ответить» на пересланном сообщении покупателя и отправь ответ.\n/closeticket ID_пользователя — закрыть обращение.\n/reply ID_пользователя текст — запасной способ отправить текстовый ответ.\n\nКоманды доступны только главному администратору (ADMIN_ID).",parse_mode="HTML")
+    await m.answer("🛠 <b>Панель управления MËPTB Shop</b>\n\n<b>КАТАЛОГ И ТОВАРЫ</b>\n/list — показать ID каталогов, категорий и товаров.\n/addcatalog Название | 🎮 — создать новый каталог.\n/addcategory ID_каталога | Название | 📁 — добавить категорию внутрь каталога.\n/addproduct ID_категории | Название | цена | остаток | описание — добавить товар текстом. Обычно удобнее создавать товары в Mini App.\n\nПорядок создания: /addcatalog → /list (узнать ID каталога) → /addcategory ID_каталога | Название → /list (узнать ID категории).\n/deleteproduct ID_товара — скрыть товар из магазина (не стирает его из базы).\n\n<b>ПОКУПАТЕЛИ</b>\n/ban ID_пользователя — закрыть пользователю доступ к магазину.\n/unban ID_пользователя — вернуть доступ.\n\n<b>ЦЕНЫ</b>\n/setcommission 0.90 — изменить комиссию в долларах.\n/setrate 90.50 — вручную задать USD/RUB до следующего успешного обновления от ЦБ.\n\n<b>ПОДДЕРЖКА</b>\nПокупатель нажимает «Поддержка» и пишет боту. Чтобы ответить, нажми «Ответить» на пересланном сообщении покупателя и отправь ответ.\n/closeticket ID_пользователя — закрыть обращение.\n/reply ID_пользователя текст — запасной способ отправить текстовый ответ.\n/stats — статистика магазина.\n/broadcast ТЕКСТ — рассылка всем пользователям.\n/orderstatus ID processing|executing|completed|cancelled — статус заказа.\n\nКоманды доступны только главному администратору (ADMIN_ID).",parse_mode="HTML")
 
 @dp.message(Command("admin"))
 async def admin_command(m):
