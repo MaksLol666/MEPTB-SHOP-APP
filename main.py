@@ -404,7 +404,7 @@ POLL_EMAIL_INPUT=set()
 import re
 
 def valid_gmail(value):
-    return bool(re.fullmatch(r'[a-z0-9][a-z0-9._%+-]{0,63}@gmail\\.com',str(value or '').strip().lower()))
+    return bool(re.fullmatch(r'[a-z0-9][a-z0-9._%+-]{0,63}@gmail\.com',str(value or '').strip().lower()))
 @dp.callback_query(F.data=="topup_start")
 async def polling_topup_start(q):
     TOPUP_INPUT.add(q.from_user.id)
@@ -853,7 +853,7 @@ async def api_checkout(req):
             total=round(total,2)
             bal=float(c.execute("SELECT balance FROM users WHERE id=?",(uid,)).fetchone()["balance"] or 0)
             if bal<total:raise ValueError(f"Недостаточно средств. Нужно {total:.2f} ₽, баланс {bal:.2f} ₽.")
-            cur=c.execute("INSERT INTO orders(user_id,status,total) VALUES(?,'new',?)",(uid,total));oid=cur.lastrowid
+            cur=c.execute("INSERT INTO orders(user_id,status,total,email) VALUES(?,'new',?,?)",(uid,total,email));oid=cur.lastrowid
             for p,qty,unit,line in rows:
                 c.execute("INSERT INTO order_items(order_id,product_id,title,unit_price,quantity,line_total) VALUES(?,?,?,?,?,?)",(oid,p["id"],p["title"],unit,qty,line))
                 if p["stock"]!=0:c.execute("UPDATE products SET stock=CASE WHEN stock=? THEN -1 ELSE stock-? END WHERE id=?",(qty,qty,p["id"]))
