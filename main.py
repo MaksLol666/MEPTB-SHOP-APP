@@ -13,7 +13,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261219-6"
+APP_VERSION="20261219-7"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -64,7 +64,7 @@ def init():
     ASSET_DIR.mkdir(parents=True,exist_ok=True)
     with db() as c:
         c.executescript("""
-        CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT,name TEXT,banned INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT,name TEXT,banned INTEGER DEFAULT 0,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'new',total REAL NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,admin_note TEXT DEFAULT '',FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS order_items(id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL,product_id INTEGER NOT NULL,title TEXT NOT NULL,unit_price REAL NOT NULL,quantity INTEGER NOT NULL,line_total REAL NOT NULL,FOREIGN KEY(order_id) REFERENCES orders(id));
         CREATE TABLE IF NOT EXISTS balance_transactions(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,amount REAL NOT NULL,type TEXT NOT NULL,description TEXT NOT NULL,order_id INTEGER,created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES users(id));
@@ -101,6 +101,9 @@ def init():
             c.execute("ALTER TABLE users ADD COLUMN balance REAL NOT NULL DEFAULT 0")
         if "referred_by" not in user_cols:
             c.execute("ALTER TABLE users ADD COLUMN referred_by INTEGER DEFAULT NULL")
+        if "created_at" not in user_cols:
+            c.execute("ALTER TABLE users ADD COLUMN created_at TEXT")
+            c.execute("UPDATE users SET created_at=CURRENT_TIMESTAMP WHERE created_at IS NULL")
         for table in ('catalogs','categories'):
             cols={row[1] for row in c.execute(f"PRAGMA table_info({table})").fetchall()}
             if 'image_url' not in cols:
@@ -114,7 +117,7 @@ def isadmin(uid):
 
 def touch(u):
     with db() as c:
-        c.execute("INSERT INTO users(id,username,name,banned) VALUES(?,?,?,0) ON CONFLICT(id) DO UPDATE SET username=excluded.username,name=excluded.name",(u.id,u.username or "",u.full_name or ""))
+        c.execute("INSERT INTO users(id,username,name,banned,created_at) VALUES(?,?,?,0,CURRENT_TIMESTAMP) ON CONFLICT(id) DO UPDATE SET username=excluded.username,name=excluded.name",(u.id,u.username or "",u.full_name or ""))
 
 def blocked(uid):
     with db() as c:
@@ -682,7 +685,7 @@ def verified_user(req):
         return None
 
 def ensure_user_row(c,uid):
-    c.execute("INSERT OR IGNORE INTO users(id,username,name) VALUES(?,?,?)",(uid,"","Покупатель"))
+    c.execute("INSERT OR IGNORE INTO users(id,username,name,created_at) VALUES(?,?,?,CURRENT_TIMESTAMP)",(uid,"","Покупатель"))
 
 def db_user(uid):
     with db() as c:return c.execute("SELECT username,name FROM users WHERE id=?",(uid,)).fetchone()
@@ -826,13 +829,16 @@ async def api_admin_stats(req):
         completed=c.execute("SELECT COUNT(*) n,COALESCE(SUM(total),0) revenue FROM orders WHERE status='completed'").fetchone()
         buyers=c.execute("SELECT COUNT(DISTINCT user_id) n FROM orders WHERE status!='cancelled'").fetchone()
         users=c.execute("SELECT COUNT(*) n FROM users").fetchone()
+        new_users_today=c.execute("SELECT COUNT(*) n FROM users WHERE date(created_at)=date('now')").fetchone()
+        new_users_30d=c.execute("SELECT COUNT(*) n FROM users WHERE created_at>=datetime('now','-30 days')").fetchone()
+        repeat_buyers=c.execute("SELECT COUNT(*) n FROM (SELECT user_id FROM orders WHERE status!='cancelled' GROUP BY user_id HAVING COUNT(*)>1)").fetchone()
         today=c.execute("SELECT COUNT(*) n,COALESCE(SUM(total),0) revenue FROM orders WHERE status!='cancelled' AND date(created_at)=date('now')").fetchone()
         month=c.execute("SELECT COUNT(*) n,COALESCE(SUM(total),0) revenue FROM orders WHERE status!='cancelled' AND created_at>=datetime('now','-30 days')").fetchone()
         popular=[dict(x) for x in c.execute("SELECT title,SUM(quantity) quantity,SUM(line_total) revenue FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status!='cancelled' GROUP BY title ORDER BY quantity DESC LIMIT 10").fetchall()]
         recent=[dict(x) for x in c.execute("SELECT date(created_at) day,COUNT(*) orders,COALESCE(SUM(total),0) revenue FROM orders WHERE status!='cancelled' GROUP BY date(created_at) ORDER BY day DESC LIMIT 14").fetchall()]
         cancelled=c.execute("SELECT COUNT(*) n,COALESCE(SUM(total),0) amount FROM orders WHERE status='cancelled'").fetchone()
         referrals=c.execute("SELECT COUNT(*) n,COALESCE(SUM(amount),0) amount FROM referral_rewards").fetchone()
-    return web.json_response({"users":users["n"],"buyers":buyers["n"],"referral_reward":float(c.execute("SELECT value FROM settings WHERE key='referral_reward'").fetchone()[0]),"orders":total["n"],"revenue":float(total["revenue"] or 0),"completed_orders":completed["n"],"completed_revenue":float(completed["revenue"] or 0),"today":{"orders":today["n"],"revenue":float(today["revenue"] or 0)},"last30":{"orders":month["n"],"revenue":float(month["revenue"] or 0)},"cancelled":{"orders":cancelled["n"],"amount":float(cancelled["amount"] or 0)},"referrals":{"count":referrals["n"],"paid":float(referrals["amount"] or 0)},"popular":popular,"daily":recent})
+    return web.json_response({"users":users["n"],"buyers":buyers["n"],"new_users_today":new_users_today["n"],"new_users_30d":new_users_30d["n"],"repeat_buyers":repeat_buyers["n"],"referral_reward":float(c.execute("SELECT value FROM settings WHERE key='referral_reward'").fetchone()[0]),"orders":total["n"],"revenue":float(total["revenue"] or 0),"completed_orders":completed["n"],"completed_revenue":float(completed["revenue"] or 0),"today":{"orders":today["n"],"revenue":float(today["revenue"] or 0)},"last30":{"orders":month["n"],"revenue":float(month["revenue"] or 0)},"cancelled":{"orders":cancelled["n"],"amount":float(cancelled["amount"] or 0)},"referrals":{"count":referrals["n"],"paid":float(referrals["amount"] or 0)},"popular":popular,"daily":recent})
 
 async def api_admin_settings(req):
     uid=verified_user(req)
