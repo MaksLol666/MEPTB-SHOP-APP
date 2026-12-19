@@ -1,6 +1,7 @@
 import asyncio, hashlib, hmac, json, os, sqlite3, time, math, logging, uuid, io, shutil, aiohttp, xml.etree.ElementTree as ET
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 from urllib.parse import parse_qsl, quote
 from dotenv import load_dotenv
 from aiohttp import web
@@ -13,7 +14,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261219-10"
+APP_VERSION="20261219-11"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -59,6 +60,22 @@ def db():
     c.execute("PRAGMA foreign_keys=ON")
     return c
 
+def utc_sql(dt):
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+def archive_unavailable_products(c):
+    c.execute("UPDATE products SET active=0 WHERE active=1 AND (stock=-1 OR (expires_at IS NOT NULL AND expires_at<=CURRENT_TIMESTAMP))")
+
+def product_available_clause():
+    return "(start_at IS NULL OR start_at<=CURRENT_TIMESTAMP) AND (expires_at IS NULL OR expires_at>CURRENT_TIMESTAMP) AND stock!=-1"
+
+async def product_expiry_worker():
+    while True:
+        try:
+            with db() as c:archive_unavailable_products(c)
+        except Exception:logging.exception("Timed product cleanup failed")
+        await asyncio.sleep(30)
+
 def init():
     IMAGE_DIR.mkdir(parents=True,exist_ok=True)
     ASSET_DIR.mkdir(parents=True,exist_ok=True)
@@ -78,7 +95,7 @@ def init():
 
         CREATE TABLE IF NOT EXISTS catalogs(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT UNIQUE,emoji TEXT);
         CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY AUTOINCREMENT,catalog_id INTEGER,title TEXT,emoji TEXT,FOREIGN KEY(catalog_id) REFERENCES catalogs(id) ON DELETE CASCADE);
-        CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY AUTOINCREMENT,category_id INTEGER,title TEXT,description TEXT,price REAL,stock INTEGER DEFAULT 0,image_url TEXT DEFAULT '',active INTEGER DEFAULT 1,FOREIGN KEY(category_id) REFERENCES categories(id) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY AUTOINCREMENT,category_id INTEGER,title TEXT,description TEXT,price REAL,stock INTEGER DEFAULT 0,image_url TEXT DEFAULT '',active INTEGER DEFAULT 1,start_at TEXT DEFAULT NULL,duration_seconds INTEGER DEFAULT 0,expires_at TEXT DEFAULT NULL,FOREIGN KEY(category_id) REFERENCES categories(id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS tickets(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,status TEXT DEFAULT 'open');
         CREATE TABLE IF NOT EXISTS ticket_messages(id INTEGER PRIMARY KEY AUTOINCREMENT,ticket_id INTEGER NOT NULL,admin_message_id INTEGER NOT NULL,user_message_id INTEGER NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(admin_message_id));
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);
@@ -96,6 +113,9 @@ def init():
         c.execute("INSERT OR IGNORE INTO settings VALUES('welcome_text','👋 Добро пожаловать в MËPTB Shop! Выбирай игру и нужный товар.')")
         c.execute("INSERT OR IGNORE INTO settings VALUES('store_logo','')")
         c.execute("INSERT OR IGNORE INTO settings VALUES('store_banner','')")
+        product_cols={row[1] for row in c.execute("PRAGMA table_info(products)").fetchall()}
+        for col,definition in (("start_at","TEXT DEFAULT NULL"),("duration_seconds","INTEGER DEFAULT 0"),("expires_at","TEXT DEFAULT NULL")):
+            if col not in product_cols:c.execute(f"ALTER TABLE products ADD COLUMN {col} {definition}")
         user_cols={row[1] for row in c.execute("PRAGMA table_info(users)").fetchall()}
         if "balance" not in user_cols:
             c.execute("ALTER TABLE users ADD COLUMN balance REAL NOT NULL DEFAULT 0")
@@ -190,7 +210,8 @@ async def category(q):
     i=int(q.data.split(":")[1])
     with db() as c:
         r=c.execute("SELECT * FROM categories WHERE id=?",(i,)).fetchone()
-        rows=c.execute("SELECT * FROM products WHERE category_id=? AND active=1",(i,)).fetchall()
+        archive_unavailable_products(c)
+        rows=c.execute("SELECT * FROM products WHERE category_id=? AND active=1 AND "+product_available_clause(),(i,)).fetchall()
     if not r:
         return await q.answer("Не найдено",show_alert=True)
     text=f"{r['emoji']} <b>{r['title']}</b>\n"
@@ -209,7 +230,8 @@ async def category(q):
 async def product(q):
     i=int(q.data.split(":")[1])
     with db() as c:
-        p=c.execute("SELECT * FROM products WHERE id=? AND active=1",(i,)).fetchone()
+        archive_unavailable_products(c)
+        p=c.execute("SELECT * FROM products WHERE id=? AND active=1 AND "+product_available_clause(),(i,)).fetchone()
         fee=float(c.execute("SELECT value FROM settings WHERE key='fee'").fetchone()[0])
         rate=float(c.execute("SELECT value FROM settings WHERE key='rate'").fetchone()[0])
     if not p:
@@ -239,7 +261,8 @@ async def support(q):
 async def polling_add_cart(q):
     pid=int(q.data.split(":")[1]);touch(q.from_user)
     with db() as c:
-        p=c.execute("SELECT id,stock FROM products WHERE id=? AND active=1",(pid,)).fetchone()
+        archive_unavailable_products(c)
+        p=c.execute("SELECT id,stock FROM products WHERE id=? AND active=1 AND "+product_available_clause(),(pid,)).fetchone()
         if not p:return await q.answer("Товар недоступен.",show_alert=True)
         row=c.execute("SELECT quantity FROM cart_items WHERE user_id=? AND product_id=?",(q.from_user.id,pid)).fetchone()
         qty=(row["quantity"] if row else 0)+1
@@ -250,7 +273,8 @@ async def polling_add_cart(q):
 @dp.callback_query(F.data=="pollcart")
 async def polling_cart_view(q):
     with db() as c:
-        rows=c.execute("SELECT p.id,p.title,p.price,p.stock,pc.quantity FROM cart_items pc JOIN products p ON p.id=pc.product_id WHERE pc.user_id=? AND p.active=1 ORDER BY p.id",(q.from_user.id,)).fetchall()
+        archive_unavailable_products(c)
+        rows=c.execute("SELECT p.id,p.title,p.price,p.stock,pc.quantity FROM cart_items pc JOIN products p ON p.id=pc.product_id WHERE pc.user_id=? AND p.active=1 AND "+product_available_clause()+" ORDER BY p.id",(q.from_user.id,)).fetchall()
         st={x["key"]:x["value"] for x in c.execute("SELECT key,value FROM settings WHERE key IN ('fee','rate')").fetchall()}
     fee=float(st.get("fee","0.90"))*float(st.get("rate","0"))
     total=sum((float(x["price"])+fee)*x["quantity"] for x in rows)
@@ -281,7 +305,8 @@ async def polling_checkout(q):
     try:
         with db() as c:
             c.execute("BEGIN IMMEDIATE")
-            items=c.execute("SELECT p.*,pc.quantity FROM cart_items pc JOIN products p ON p.id=pc.product_id WHERE pc.user_id=? AND p.active=1",(uid,)).fetchall()
+            archive_unavailable_products(c)
+            items=c.execute("SELECT p.*,pc.quantity FROM cart_items pc JOIN products p ON p.id=pc.product_id WHERE pc.user_id=? AND p.active=1 AND "+product_available_clause(),(uid,)).fetchall()
             if not items:raise ValueError("Корзина пуста.")
             st={x["key"]:x["value"] for x in c.execute("SELECT key,value FROM settings WHERE key IN ('fee','rate')").fetchall()}
             fee=float(st.get("fee","0.90"))*float(st.get("rate","0"))
@@ -295,7 +320,9 @@ async def polling_checkout(q):
             cur=c.execute("INSERT INTO orders(user_id,status,total) VALUES(?,'new',?)",(uid,total));oid=cur.lastrowid
             for p,qty,unit,line in lines:
                 c.execute("INSERT INTO order_items(order_id,product_id,title,unit_price,quantity,line_total) VALUES(?,?,?,?,?,?)",(oid,p["id"],p["title"],unit,qty,line))
-                if p["stock"]!=0:c.execute("UPDATE products SET stock=CASE WHEN stock=? THEN -1 ELSE stock-? END WHERE id=?",(qty,qty,p["id"]))
+                if p["stock"]!=0:
+                    c.execute("UPDATE products SET stock=CASE WHEN stock=? THEN -1 ELSE stock-? END WHERE id=?",(qty,qty,p["id"]))
+                    c.execute("UPDATE products SET active=0 WHERE id=? AND stock=-1",(p["id"],))
             c.execute("UPDATE users SET balance=balance-? WHERE id=? AND balance>=?",(total,uid,total))
             if c.execute("SELECT changes()").fetchone()[0]!=1:raise ValueError("Недостаточно средств для оплаты.")
             c.execute("INSERT INTO balance_transactions(user_id,amount,type,description,order_id) VALUES(?,?,'purchase',?,?)",(uid,-total,f"Оплата заказа #{oid}",oid))
@@ -744,8 +771,8 @@ async def api_cart(req):
         with db() as c:
             c.execute("BEGIN IMMEDIATE")
             for pid,qty in quantities.items():
-                p=c.execute("SELECT stock,active FROM products WHERE id=?",(pid,)).fetchone()
-                if not p or not p["active"]:raise ValueError("Один из товаров больше недоступен.")
+                p=c.execute("SELECT stock,active,start_at,expires_at FROM products WHERE id=?",(pid,)).fetchone()
+                if not p or not p["active"] or (p["start_at"] and p["start_at"]>datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")) or (p["expires_at"] and p["expires_at"]<=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")) or p["stock"]==-1:raise ValueError("Один из товаров больше недоступен.")
                 if p["stock"]!=0 and qty>p["stock"]:raise ValueError("Недостаточно остатка товара.")
             c.execute("DELETE FROM cart_items WHERE user_id=?",(uid,))
             for pid,qty in quantities.items():
@@ -767,7 +794,8 @@ async def api_checkout(req):
             commission=round(float(st.get("fee","0.90"))*float(st.get("rate","0")),2)
             rows=[];total=0
             for pid,qty in quantities.items():
-                p=c.execute("SELECT p.*,c.title category FROM products p JOIN categories c ON c.id=p.category_id WHERE p.id=? AND p.active=1",(pid,)).fetchone()
+                archive_unavailable_products(c)
+                p=c.execute("SELECT p.*,c.title category FROM products p JOIN categories c ON c.id=p.category_id WHERE p.id=? AND p.active=1 AND "+product_available_clause(),(pid,)).fetchone()
                 if not p:raise ValueError("Один из товаров больше недоступен.")
                 if p["stock"]!=0 and p["stock"]<qty:raise ValueError("Недостаточно остатка товара: "+p["title"])
                 unit=round(float(p["price"])+commission,2);line=round(unit*qty,2);total+=line
@@ -1003,11 +1031,16 @@ async def api_catalog(req):
     if blocked(uid):
         return web.json_response({"message":"Доступ ограничен."},status=403)
     with db() as c:
+        archive_unavailable_products(c)
         out=[]
         for x in c.execute("SELECT * FROM catalogs ORDER BY id").fetchall():
             z={"id":x["id"],"title":x["title"],"emoji":x["emoji"],"image_url":x["image_url"] or "","categories":[]}
             for y in c.execute("SELECT * FROM categories WHERE catalog_id=? ORDER BY id",(x["id"],)).fetchall():
-                ps=[dict(p) for p in c.execute("SELECT id,title,description,price,stock,image_url FROM products WHERE category_id=? AND active=1 ORDER BY id",(y["id"],)).fetchall()]
+                archive_unavailable_products(c)
+                sql="SELECT id,title,description,price,stock,image_url,start_at,duration_seconds,expires_at FROM products WHERE category_id=? AND active=1"
+                if not isadmin(uid):sql+=" AND "+product_available_clause()
+                sql+=" ORDER BY id"
+                ps=[dict(p) for p in c.execute(sql,(y["id"],)).fetchall()]
                 z["categories"].append({"id":y["id"],"title":y["title"],"emoji":y["emoji"],"image_url":y["image_url"] or "","products":ps})
             out.append(z)
         st={r["key"]:r["value"] for r in c.execute("SELECT * FROM settings").fetchall()}
@@ -1191,6 +1224,18 @@ async def api_create_product(req):
         price=float(str(body.get("price","")).replace(",","."))
         stock=int(body.get("stock",0))
         image_url=str(body.get("image_url","")).strip()
+        days=int(body.get("duration_days",0) or 0);hours=int(body.get("duration_hours",0) or 0);minutes=int(body.get("duration_minutes",0) or 0)
+        if min(days,hours,minutes)<0 or days>3650 or hours>23 or minutes>59:raise ValueError("Проверь срок действия: дни до 3650, часы до 23, минуты до 59.")
+        duration=days*86400+hours*3600+minutes*60
+        start_raw=str(body.get("start_at","")).strip()
+        if start_raw:
+            try:start_dt=datetime.fromisoformat(start_raw).replace(tzinfo=ZoneInfo("Europe/Moscow"))
+            except Exception:raise ValueError("Укажи корректную дату и время начала по Москве.")
+            if start_dt<=datetime.now(ZoneInfo("Europe/Moscow")):start_dt=datetime.now(ZoneInfo("Europe/Moscow"))
+            start_at=utc_sql(start_dt)
+        else:
+            start_dt=datetime.now(ZoneInfo("Europe/Moscow"));start_at=None
+        expires_at=utc_sql(start_dt+timedelta(seconds=duration)) if duration else None
         if not 1<=len(title)<=100:
             raise ValueError("Название должно содержать от 1 до 100 символов.")
         if len(description)>1500:
@@ -1205,7 +1250,7 @@ async def api_create_product(req):
             exists=c.execute("SELECT id FROM categories WHERE id=?",(category_id,)).fetchone()
             if not exists:
                 return web.json_response({"message":"Выбранная категория не найдена."},status=400)
-            cur=c.execute("INSERT INTO products(category_id,title,description,price,stock,image_url) VALUES(?,?,?,?,?,?)",(category_id,title,description,price,stock,image_url))
+            cur=c.execute("INSERT INTO products(category_id,title,description,price,stock,image_url,start_at,duration_seconds,expires_at) VALUES(?,?,?,?,?,?,?,?,?)",(category_id,title,description,price,stock,image_url,start_at,duration,expires_at))
             product_id=cur.lastrowid
         return web.json_response({"ok":True,"product_id":product_id})
     except (ValueError,TypeError) as e:
@@ -1312,10 +1357,11 @@ async def main():
     with db() as c:pending=[x["id"] for x in c.execute("SELECT id FROM broadcasts WHERE status IN ('queued','sending') ORDER BY id").fetchall()]
     for bid in pending:asyncio.create_task(run_broadcast(bid))
     rate_task=asyncio.create_task(rate_updater())
+    expiry_task=asyncio.create_task(product_expiry_worker())
     try:
         await dp.start_polling(bot)
     finally:
-        rate_task.cancel()
+        rate_task.cancel();expiry_task.cancel()
         await runner.cleanup()
         await bot.session.close()
 
