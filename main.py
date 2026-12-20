@@ -185,7 +185,7 @@ async def start(m):
         except (ValueError,TypeError):pass
     if blocked(m.from_user.id):
         return await m.answer("⛔ Доступ ограничен.")
-    await m.answer("🖤 <b>MËPTB Shop</b>\nИгровые товары и цифровые услуги.",reply_markup=kb(m.from_user.id),parse_mode="HTML")
+    await m.answer(premium_text("🖤 <b>MËPTB Shop</b>\nИгровые товары и цифровые услуги."),reply_markup=kb(m.from_user.id),parse_mode="HTML")
 
 @dp.message(Command("app"))
 async def open_app(m):
