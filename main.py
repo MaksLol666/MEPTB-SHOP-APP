@@ -209,7 +209,7 @@ async def catalogs(q):
         rows=c.execute("SELECT * FROM catalogs ORDER BY id").fetchall()
     buttons=[[InlineKeyboardButton(text=r["title"],callback_data=f"cat:{r['id']}",icon_custom_emoji_id=catalog_emoji_id(r["emoji"]))] for r in rows]
     buttons.append([InlineKeyboardButton(text="Назад",callback_data="home",icon_custom_emoji_id="5219861831446705632")])
-    await q.message.edit_text("🛍 Выбери каталог:",reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    await q.message.edit_text(premium_text("🛍 Выбери каталог:"),reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),parse_mode="HTML")
     await q.answer()
 
 @dp.callback_query(F.data.startswith("cat:"))
@@ -668,10 +668,8 @@ async def setfee(m):
         c.execute("UPDATE settings SET value=? WHERE key='fee'",(str(v),))
     await m.answer(f"Комиссия установлена: {v:.2f} USD.")
 
-@dp.message(F.text)
+@dp.message(F.text, lambda m: bool(m.from_user and m.chat.type=="private" and m.from_user.id in TOPUP_INPUT))
 async def polling_topup_amount(m):
-    if not m.from_user or m.chat.type!="private" or m.from_user.id not in TOPUP_INPUT:
-        return
     raw=(m.text or "").strip().replace(",", ".")
     try:
         amount=round(float(raw),2)
@@ -692,7 +690,7 @@ async def polling_topup_amount(m):
         uname="@"+m.from_user.username if m.from_user.username else "не указан"
         keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Принять",callback_data=f"topup:approve:{rid}",icon_custom_emoji_id="5213473832098084979"),InlineKeyboardButton(text="Отклонить",callback_data=f"topup:reject:{rid}")]])
         try:
-            await bot.send_message(ADMIN,f"💳 Заявка на пополнение #{rid}\\nПокупатель: {m.from_user.full_name}\\nUsername: {uname}\\nTelegram ID: {m.from_user.id}\\nСумма: {amount:.2f} ₽",reply_markup=keyboard)
+            await bot.send_message(ADMIN,f"💳 Заявка на пополнение #{rid}\nПокупатель: {m.from_user.full_name}\nUsername: {uname}\nTelegram ID: {m.from_user.id}\nСумма: {amount:.2f} ₽",reply_markup=keyboard)
             notified=True
         except Exception:
             logging.exception("Could not notify admin about polling top-up request")
