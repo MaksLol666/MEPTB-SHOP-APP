@@ -222,7 +222,7 @@ async def cat(q):
         return await q.answer("Не найдено",show_alert=True)
     b=[[InlineKeyboardButton(text=x["title"],callback_data=f"category:{x['id']}",icon_custom_emoji_id=standard_emoji_id(x["emoji"]))] for x in rows]
     b.append([InlineKeyboardButton(text="⬅️ Назад",callback_data="catalogs")])
-    await q.message.edit_text(f"{r['emoji']} {r['title']} — категории:",reply_markup=InlineKeyboardMarkup(inline_keyboard=b))
+    await q.message.edit_text(f"{premium_text(r['emoji'])} {premium_text(r['title'])} — категории:",reply_markup=InlineKeyboardMarkup(inline_keyboard=b),parse_mode="HTML")
     await q.answer()
 
 @dp.callback_query(F.data.startswith("category:"))
