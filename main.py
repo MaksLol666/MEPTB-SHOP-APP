@@ -154,7 +154,14 @@ PREMIUM_TEXT_EMOJI_IDS={"💎":"5294356901029486188","💳":"5213473832098084979
 def catalog_emoji_id(emoji):
     return PREMIUM_BUTTON_EMOJI_IDS.get(str(emoji or "").strip())
 def standard_emoji_id(emoji):
-    return PREMIUM_TEXT_EMOJI_IDS.get(str(emoji or "").strip())
+    value=str(emoji or "").strip()
+    return PREMIUM_TEXT_EMOJI_IDS.get(value) or PREMIUM_BUTTON_EMOJI_IDS.get(value)
+
+def premium_text(value):
+    result=str(value or "")
+    for emoji,emoji_id in PREMIUM_TEXT_EMOJI_IDS.items():
+        result=result.replace(emoji, '<tg-emoji emoji-id="' + emoji_id + '">' + emoji + '</tg-emoji>')
+    return result
 
 def kb(uid):
     rows=[]
@@ -227,11 +234,11 @@ async def category(q):
         rows=c.execute("SELECT * FROM products WHERE category_id=? AND active=1 AND "+product_available_clause(),(i,)).fetchall()
     if not r:
         return await q.answer("Не найдено",show_alert=True)
-    text=f"{r['emoji']} <b>{r['title']}</b>\n"
+    text=f"{premium_text(r['emoji'])} <b>{premium_text(r['title'])}</b>\n"
     buttons=[]
     for p in rows:
         stock="∞" if p["stock"]==0 else str(p["stock"])
-        text+=f"\n<b>{p['title']}</b>\n{p['description']}\n{p['price']:.2f} ₽ · Остаток: {stock}\n"
+        text+=f"\n<b>{premium_text(p['title'])}</b>\n{premium_text(p['description'])}\n{p['price']:.2f} ₽ · Остаток: {stock}\n"
         buttons.append([InlineKeyboardButton(text=p["title"],callback_data=f"product:{p['id']}",icon_custom_emoji_id="5334544901428229844")])
     if not rows:
         text+="\nПока товаров нет."
@@ -251,7 +258,7 @@ async def product(q):
         return await q.answer("Товар недоступен",show_alert=True)
     total=p["price"]+fee*rate
     stock="∞" if p["stock"]==0 else str(p["stock"])
-    text=f"🛒 <b>{p['title']}</b>\n{p['description']}\n\nТовар: {p['price']:.2f} ₽\nКомиссия: {fee:.2f} USD ({fee*rate:.2f} ₽)\n<b>Итого: {total:.2f} ₽</b>\nНаличие: {stock}"
+    text=f"🛒 <b>{premium_text(p['title'])}</b>\n{premium_text(p['description'])}\n\nТовар: {p['price']:.2f} ₽\nКомиссия: {fee:.2f} USD ({fee*rate:.2f} ₽)\n<b>Итого: {total:.2f} ₽</b>\nНаличие: {stock}"
     b=[[InlineKeyboardButton(text="🛒 Добавить в корзину",callback_data=f"polladd:{p['id']}"),InlineKeyboardButton(text="⭐ В избранное",callback_data=f"favadd:{p['id']}")],[InlineKeyboardButton(text="🛒 Открыть корзину",callback_data="pollcart")],[InlineKeyboardButton(text="⬅️ Назад",callback_data=f"category:{p['category_id']}")]]
     await q.message.edit_text(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=b),parse_mode="HTML")
     await q.answer()
