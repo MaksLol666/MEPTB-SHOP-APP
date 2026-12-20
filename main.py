@@ -130,8 +130,9 @@ def init():
             if 'image_url' not in cols:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN image_url TEXT DEFAULT ''")
         c.execute("INSERT OR IGNORE INTO cart_items(user_id,product_id,quantity) SELECT user_id,product_id,MIN(99,MAX(1,quantity)) FROM polling_cart")
+        c.execute("UPDATE catalogs SET title='BS Supercell Store' WHERE title='Brawl Stars'")
         if not c.execute("SELECT id FROM catalogs LIMIT 1").fetchone():
-            c.execute("INSERT INTO catalogs(title,emoji) VALUES('Brawl Stars','🎮'),('OpenAI','🤖')")
+            c.execute("INSERT INTO catalogs(title,emoji) VALUES('BS Supercell Store','🎮'),('OpenAI','🤖')")
 
 def isadmin(uid):
     return bool(ADMIN and uid==ADMIN)
@@ -1255,6 +1256,36 @@ async def api_create_category(req):
         logging.exception("Could not create category")
         return web.json_response({"message":"Не удалось создать категорию."},status=500)
 
+async def api_update_catalog(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Не удалось проверить Telegram."},status=401)
+    if not isadmin(uid):return web.json_response({"message":"Недостаточно прав."},status=403)
+    try:
+        body=await req.json();catalog_id=int(body.get("catalog_id",0));title=str(body.get("title","")).strip();emoji=str(body.get("emoji","🎮")).strip() or "🎮"
+        if catalog_id<=0 or not 1<=len(title)<=60:raise ValueError("Название каталога: от 1 до 60 символов.")
+        if len(emoji)>16:raise ValueError("Слишком длинный значок.")
+        with db() as c:
+            cur=c.execute("UPDATE catalogs SET title=?,emoji=? WHERE id=?",(title,emoji,catalog_id))
+            if not cur.rowcount:return web.json_response({"message":"Каталог не найден."},status=404)
+        return web.json_response({"ok":True})
+    except sqlite3.IntegrityError:return web.json_response({"message":"Каталог с таким названием уже существует."},status=409)
+    except (ValueError,TypeError) as exc:return web.json_response({"message":str(exc)},status=400)
+
+async def api_update_category(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Не удалось проверить Telegram."},status=401)
+    if not isadmin(uid):return web.json_response({"message":"Недостаточно прав."},status=403)
+    try:
+        body=await req.json();category_id=int(body.get("category_id",0));catalog_id=int(body.get("catalog_id",0));title=str(body.get("title","")).strip();emoji=str(body.get("emoji","📁")).strip() or "📁"
+        if category_id<=0 or not 1<=len(title)<=60:raise ValueError("Название категории: от 1 до 60 символов.")
+        if len(emoji)>16:raise ValueError("Слишком длинный значок.")
+        with db() as c:
+            if not c.execute("SELECT id FROM catalogs WHERE id=?",(catalog_id,)).fetchone():return web.json_response({"message":"Каталог не найден."},status=404)
+            cur=c.execute("UPDATE categories SET catalog_id=?,title=?,emoji=? WHERE id=?",(catalog_id,title,emoji,category_id))
+            if not cur.rowcount:return web.json_response({"message":"Категория не найдена."},status=404)
+        return web.json_response({"ok":True})
+    except (ValueError,TypeError) as exc:return web.json_response({"message":str(exc)},status=400)
+
 async def api_update_product(req):
     uid=verified_user(req)
     if uid is None:
@@ -1377,9 +1408,12 @@ async def rate_updater():
 @web.middleware
 async def no_cache(req,handler):
     response=await handler(req)
-    response.headers["Cache-Control"]="no-store, no-cache, must-revalidate, max-age=0"
-    response.headers["Pragma"]="no-cache"
-    response.headers["Expires"]="0"
+    if req.path.startswith(("/media/","/media-assets/")):
+        response.headers["Cache-Control"]="public, max-age=31536000, immutable"
+    else:
+        response.headers["Cache-Control"]="no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"]="no-cache"
+        response.headers["Expires"]="0"
     return response
 
 async def index_page(req):
@@ -1409,6 +1443,8 @@ async def webserver():
     app.router.add_post("/api/admin/topups/action",api_admin_topup_action)
     app.router.add_post("/api/admin/catalogs",api_create_catalog)
     app.router.add_post("/api/admin/categories",api_create_category)
+    app.router.add_post("/api/admin/catalogs/update",api_update_catalog)
+    app.router.add_post("/api/admin/categories/update",api_update_category)
     app.router.add_post("/api/admin/products",api_create_product)
     app.router.add_post("/api/admin/products/update",api_update_product)
     app.router.add_post("/api/admin/upload-image",api_upload_product_image)
