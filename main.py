@@ -150,7 +150,7 @@ PREMIUM_BUTTON_EMOJI_IDS={
  "✨":"5282843764451195532","🛍":"5193065010795911968","🛒":"5400090058030075645","📦":"5381975814415866082","💳":"5231449120635370684","🎁":"5260399854500191689","🎧":"5444965061749644170","⚙️":"5341715473882955310","⭐":"5337080053119336309",
  "🎮":"5384283105207001296","🤖":"5310259124817134249"
 }
-PREMIUM_TEXT_EMOJI_IDS={"💎":"5294356901029486188","💳":"5213473832098084979","✉️":"5913236481220022288","ℹ️":"5334544901428229844"}
+PREMIUM_TEXT_EMOJI_IDS={"💎":"5294356901029486188","💳":"5213473832098084979","✉️":"5913236481220022288","ℹ️":"5334544901428229844","🛍️":"5193065010795911968","🛍":"5193065010795911968","⬅️":"5219861831446705632","🖤":"5289738763214297483"}
 def catalog_emoji_id(emoji):
     return PREMIUM_BUTTON_EMOJI_IDS.get(str(emoji or "").strip())
 def standard_emoji_id(emoji):
@@ -200,7 +200,7 @@ async def ident(m):
 
 @dp.callback_query(F.data=="home")
 async def home(q):
-    await q.message.edit_text("🖤 MËPTB Shop",reply_markup=kb(q.from_user.id))
+    await q.message.edit_text(premium_text("🖤 MËPTB Shop"),reply_markup=kb(q.from_user.id),parse_mode="HTML")
     await q.answer()
 
 @dp.callback_query(F.data=="catalogs")
@@ -208,7 +208,7 @@ async def catalogs(q):
     with db() as c:
         rows=c.execute("SELECT * FROM catalogs ORDER BY id").fetchall()
     buttons=[[InlineKeyboardButton(text=r["title"],callback_data=f"cat:{r['id']}",icon_custom_emoji_id=catalog_emoji_id(r["emoji"]))] for r in rows]
-    buttons.append([InlineKeyboardButton(text="⬅️ Назад",callback_data="home")])
+    buttons.append([InlineKeyboardButton(text="Назад",callback_data="home",icon_custom_emoji_id="5219861831446705632")])
     await q.message.edit_text("🛍 Выбери каталог:",reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
     await q.answer()
 
@@ -221,7 +221,7 @@ async def cat(q):
     if not r:
         return await q.answer("Не найдено",show_alert=True)
     b=[[InlineKeyboardButton(text=x["title"],callback_data=f"category:{x['id']}",icon_custom_emoji_id=standard_emoji_id(x["emoji"]))] for x in rows]
-    b.append([InlineKeyboardButton(text="⬅️ Назад",callback_data="catalogs")])
+    b.append([InlineKeyboardButton(text="Назад",callback_data="catalogs",icon_custom_emoji_id="5219861831446705632")])
     await q.message.edit_text(f"{premium_text(r['emoji'])} {premium_text(r['title'])} — категории:",reply_markup=InlineKeyboardMarkup(inline_keyboard=b),parse_mode="HTML")
     await q.answer()
 
@@ -242,7 +242,7 @@ async def category(q):
         buttons.append([InlineKeyboardButton(text=p["title"],callback_data=f"product:{p['id']}",icon_custom_emoji_id="5334544901428229844")])
     if not rows:
         text+="\nПока товаров нет."
-    buttons.append([InlineKeyboardButton(text="⬅️ Назад",callback_data=f"cat:{r['catalog_id']}")])
+    buttons.append([InlineKeyboardButton(text="Назад",callback_data=f"cat:{r['catalog_id']}",icon_custom_emoji_id="5219861831446705632")])
     await q.message.edit_text(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),parse_mode="HTML")
     await q.answer()
 
@@ -305,7 +305,7 @@ async def polling_cart_view(q):
         buttons.append([InlineKeyboardButton(text=f"➖ {x['title']}",callback_data=f"pollminus:{x['id']}"),InlineKeyboardButton(text="➕",callback_data=f"polladd:{x['id']}")])
     text+=(f"\n\n<b>Итого: {total:.2f} ₽</b>" if rows else "\nКорзина пока пуста.")
     if rows:buttons.append([InlineKeyboardButton(text="✅ Оформить заказ",callback_data="pollcheckout")])
-    buttons += [[InlineKeyboardButton(text="🛍 Каталог",callback_data="catalogs")],[InlineKeyboardButton(text="⬅️ Главное меню",callback_data="home")]]
+    buttons += [[InlineKeyboardButton(text="🛍 Каталог",callback_data="catalogs")],[InlineKeyboardButton(text="Главное меню",callback_data="home",icon_custom_emoji_id="5219861831446705632")]]
     await q.message.edit_text(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),parse_mode="HTML");await q.answer()
 
 @dp.callback_query(F.data.startswith("pollminus:"))
@@ -668,6 +668,38 @@ async def setfee(m):
         c.execute("UPDATE settings SET value=? WHERE key='fee'",(str(v),))
     await m.answer(f"Комиссия установлена: {v:.2f} USD.")
 
+@dp.message(F.text)
+async def polling_topup_amount(m):
+    if not m.from_user or m.chat.type!="private" or m.from_user.id not in TOPUP_INPUT:
+        return
+    raw=(m.text or "").strip().replace(",", ".")
+    try:
+        amount=round(float(raw),2)
+        if not math.isfinite(amount) or amount<10 or amount>100000:
+            raise ValueError
+    except (ValueError,TypeError):
+        return await m.answer("❌ Введи сумму числом от 10 до 100 000 ₽. Например: 500")
+    try:
+        with db() as c:
+            ensure_user_row(c,m.from_user.id)
+            rid=c.execute("INSERT INTO topup_requests(user_id,amount) VALUES(?,?)",(m.from_user.id,amount)).lastrowid
+    except Exception:
+        logging.exception("Could not create polling top-up request")
+        return await m.answer("Не удалось создать заявку из-за ошибки базы данных. Попробуй ещё раз или напиши в поддержку.")
+    TOPUP_INPUT.discard(m.from_user.id)
+    notified=False
+    if ADMIN:
+        uname="@"+m.from_user.username if m.from_user.username else "не указан"
+        keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Принять",callback_data=f"topup:approve:{rid}",icon_custom_emoji_id="5213473832098084979"),InlineKeyboardButton(text="Отклонить",callback_data=f"topup:reject:{rid}")]])
+        try:
+            await bot.send_message(ADMIN,f"💳 Заявка на пополнение #{rid}\\nПокупатель: {m.from_user.full_name}\\nUsername: {uname}\\nTelegram ID: {m.from_user.id}\\nСумма: {amount:.2f} ₽",reply_markup=keyboard)
+            notified=True
+        except Exception:
+            logging.exception("Could not notify admin about polling top-up request")
+    if notified:
+        return await m.answer(f"✅ Заявка #{rid} на {amount:.2f} ₽ отправлена администратору. Баланс пополнится после подтверждения.")
+    return await m.answer(f"Заявка #{rid} на {amount:.2f} ₽ сохранена, но уведомление администратору не доставлено. Напиши в поддержку магазина.")
+
 @dp.message()
 async def support_messages(m):
     if not m.from_user or m.chat.type!="private":
@@ -724,21 +756,6 @@ async def support_messages(m):
         except ValueError as exc:
             POLL_EMAIL_INPUT.discard(m.from_user.id)
             return await m.answer(str(exc))
-    if m.from_user.id in TOPUP_INPUT and m.text:
-        TOPUP_INPUT.discard(m.from_user.id)
-        try:
-            amount=round(float(m.text.replace(",", ".")),2)
-            if not math.isfinite(amount) or amount<10 or amount>100000:raise ValueError()
-            with db() as c:
-                ensure_user_row(c,m.from_user.id)
-                rid=c.execute("INSERT INTO topup_requests(user_id,amount) VALUES(?,?)",(m.from_user.id,amount)).lastrowid
-            if ADMIN:
-                uname="@"+m.from_user.username if m.from_user.username else "не указан"
-                keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Принять",callback_data=f"topup:approve:{rid}"),InlineKeyboardButton(text="❌ Отклонить",callback_data=f"topup:reject:{rid}")]])
-                await bot.send_message(ADMIN,f"💳 Заявка на пополнение #{rid}\nПокупатель: {m.from_user.full_name}\nUsername: {uname}\nTelegram ID: {m.from_user.id}\nСумма: {amount:.2f} ₽",reply_markup=keyboard)
-            return await m.answer(f"Заявка #{rid} на {amount:.2f} ₽ отправлена администратору. Баланс пополнится после подтверждения.")
-        except Exception:
-            return await m.answer("Введи корректную сумму от 10 до 100 000 ₽.")
     touch(m.from_user)
     if blocked(m.from_user.id):
         return
