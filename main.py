@@ -145,13 +145,24 @@ def blocked(uid):
         r=c.execute("SELECT banned FROM users WHERE id=?",(uid,)).fetchone()
         return bool(r and r[0])
 
+
+PREMIUM_BUTTON_EMOJI_IDS={
+ "✨":"5282843764451195532","🛍":"5193065010795911968","🛒":"5400090058030075645","📦":"5381975814415866082","💳":"5231449120635370684","🎁":"5260399854500191689","🎧":"5444965061749644170","⚙️":"5341715473882955310","⭐":"5337080053119336309",
+ "🎮":"5384283105207001296","🤖":"5310259124817134249"
+}
+PREMIUM_TEXT_EMOJI_IDS={"💎":"5294356901029486188","💳":"5213473832098084979","✉️":"5913236481220022288","ℹ️":"5334544901428229844"}
+def catalog_emoji_id(emoji):
+    return PREMIUM_BUTTON_EMOJI_IDS.get(str(emoji or "").strip())
+def standard_emoji_id(emoji):
+    return PREMIUM_TEXT_EMOJI_IDS.get(str(emoji or "").strip())
+
 def kb(uid):
     rows=[]
     if URL.startswith("https://") and "YOUR-DOMAIN" not in URL:
-        rows.append([InlineKeyboardButton(text="✨ Открыть Mini App",web_app=WebAppInfo(url=APP_URL))])
-    rows += [[InlineKeyboardButton(text="🛍 Каталог",callback_data="catalogs"),InlineKeyboardButton(text="🛒 Корзина",callback_data="pollcart")],[InlineKeyboardButton(text="⭐ Избранное",callback_data="favorites"),InlineKeyboardButton(text="📦 Покупки",callback_data="myorders")],[InlineKeyboardButton(text="💳 Баланс",callback_data="balance"),InlineKeyboardButton(text="Пополнить баланс",callback_data="topup_start",style="success")],[InlineKeyboardButton(text="🎁 Рефералы",callback_data="referrals"),InlineKeyboardButton(text="🎧 Поддержка",callback_data="support")]]
+        rows.append([InlineKeyboardButton(text="Открыть Mini App",web_app=WebAppInfo(url=APP_URL),style="danger",icon_custom_emoji_id="5282843764451195532")])
+    rows += [[InlineKeyboardButton(text="Каталог",callback_data="catalogs",icon_custom_emoji_id="5193065010795911968"),InlineKeyboardButton(text="Корзина",callback_data="pollcart",icon_custom_emoji_id="5400090058030075645")],[InlineKeyboardButton(text="Избранное",callback_data="favorites",icon_custom_emoji_id="5337080053119336309"),InlineKeyboardButton(text="Покупки",callback_data="myorders",icon_custom_emoji_id="5381975814415866082")],[InlineKeyboardButton(text="Баланс",callback_data="balance",icon_custom_emoji_id="5231449120635370684"),InlineKeyboardButton(text="Пополнить баланс",callback_data="topup_start",style="success")],[InlineKeyboardButton(text="Рефералы",callback_data="referrals",icon_custom_emoji_id="5260399854500191689"),InlineKeyboardButton(text="Поддержка",callback_data="support",icon_custom_emoji_id="5444965061749644170")]]
     if isadmin(uid):
-        rows.append([InlineKeyboardButton(text="⚙️ Админ-панель",callback_data="admin")])
+        rows.append([InlineKeyboardButton(text="Админ-панель",callback_data="admin",icon_custom_emoji_id="5341715473882955310")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 @dp.message(CommandStart())
@@ -173,7 +184,7 @@ async def start(m):
 async def open_app(m):
     if not URL.startswith("https://") or "YOUR-DOMAIN" in URL:
         return await m.answer("Mini App пока не настроен. Проверь WEBAPP_URL в переменных окружения: нужен публичный HTTPS-адрес.")
-    keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✨ Открыть MËPTB Shop",web_app=WebAppInfo(url=APP_URL))]])
+    keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть MËPTB Shop",web_app=WebAppInfo(url=APP_URL),style="danger",icon_custom_emoji_id="5282843764451195532")]])
     await m.answer("🖤 Нажми кнопку ниже, чтобы открыть магазин внутри Telegram.",reply_markup=keyboard)
 
 @dp.message(Command("id"))
@@ -189,7 +200,7 @@ async def home(q):
 async def catalogs(q):
     with db() as c:
         rows=c.execute("SELECT * FROM catalogs ORDER BY id").fetchall()
-    buttons=[[InlineKeyboardButton(text=f"{r['emoji']} {r['title']}",callback_data=f"cat:{r['id']}")] for r in rows]
+    buttons=[[InlineKeyboardButton(text=r["title"],callback_data=f"cat:{r['id']}",icon_custom_emoji_id=catalog_emoji_id(r["emoji"]))] for r in rows]
     buttons.append([InlineKeyboardButton(text="⬅️ Назад",callback_data="home")])
     await q.message.edit_text("🛍 Выбери каталог:",reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
     await q.answer()
@@ -202,7 +213,7 @@ async def cat(q):
         rows=c.execute("SELECT * FROM categories WHERE catalog_id=?",(i,)).fetchall()
     if not r:
         return await q.answer("Не найдено",show_alert=True)
-    b=[[InlineKeyboardButton(text=f"{x['emoji']} {x['title']}",callback_data=f"category:{x['id']}")] for x in rows]
+    b=[[InlineKeyboardButton(text=x["title"],callback_data=f"category:{x['id']}",icon_custom_emoji_id=standard_emoji_id(x["emoji"]))] for x in rows]
     b.append([InlineKeyboardButton(text="⬅️ Назад",callback_data="catalogs")])
     await q.message.edit_text(f"{r['emoji']} {r['title']} — категории:",reply_markup=InlineKeyboardMarkup(inline_keyboard=b))
     await q.answer()
@@ -221,7 +232,7 @@ async def category(q):
     for p in rows:
         stock="∞" if p["stock"]==0 else str(p["stock"])
         text+=f"\n<b>{p['title']}</b>\n{p['description']}\n{p['price']:.2f} ₽ · Остаток: {stock}\n"
-        buttons.append([InlineKeyboardButton(text=f"ℹ️ {p['title']}",callback_data=f"product:{p['id']}")])
+        buttons.append([InlineKeyboardButton(text=p["title"],callback_data=f"product:{p['id']}",icon_custom_emoji_id="5334544901428229844")])
     if not rows:
         text+="\nПока товаров нет."
     buttons.append([InlineKeyboardButton(text="⬅️ Назад",callback_data=f"cat:{r['catalog_id']}")])
