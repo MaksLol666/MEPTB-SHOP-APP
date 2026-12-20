@@ -51,7 +51,7 @@ const root=document.getElementById("content"),logo=document.getElementById("stor
 function esc(v){return String(v==null?"":v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function media(src){return src?esc(src):""}
 function rub(v){return new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB",maximumFractionDigits:0}).format(Number(v)||0)}
-function img(src,cls,alt){return src?'<img class="'+cls+'" src="'+media(src)+'" alt="'+esc(alt||"")+'">':'<div class="'+cls+'"></div>'}
+function img(src,cls,alt){return src?'<img class="'+cls+'" src="'+media(src)+'" alt="'+esc(alt||"")+'" loading="lazy" decoding="async">':'<div class="'+cls+'"></div>'}
 function fee(){return data.pricing.commission_usd*data.pricing.usd_rub_rate}
 function setContent(html){root.innerHTML=html;updateNav()}
 function updateNav(){document.querySelectorAll("[data-nav]").forEach(b=>b.classList.toggle("active",b.dataset.nav===(view==="catalog"||view==="category"?"home":view)));const n=Object.values(cart).reduce((a,b)=>a+b,0),badge=document.getElementById("cartCount");if(badge){badge.textContent=n;badge.hidden=!n}}
