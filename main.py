@@ -468,8 +468,8 @@ async def reject_topup_command(m):
 async def stats_command(m):
     if not isadmin(m.from_user.id):return
     with db() as c:
-        users=c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-        new_users=c.execute("SELECT COUNT(*) FROM users WHERE date(created_at)=date('now')").fetchone()[0]
+        users=c.execute("SELECT COUNT(*) FROM users WHERE id!=?",(ADMIN,)).fetchone()[0]
+        new_users=c.execute("SELECT COUNT(*) FROM users WHERE id!=? AND date(created_at)=date('now')",(ADMIN,)).fetchone()[0]
         repeat_buyers=c.execute("SELECT COUNT(*) FROM (SELECT user_id FROM orders WHERE status!='cancelled' GROUP BY user_id HAVING COUNT(*)>1)").fetchone()[0]
         orders=c.execute("SELECT COUNT(*) FROM orders WHERE status!='cancelled'").fetchone()[0]
         revenue=c.execute("SELECT COALESCE(SUM(total),0) FROM orders WHERE status!='cancelled'").fetchone()[0]
@@ -946,9 +946,9 @@ async def api_admin_stats(req):
         total=c.execute("SELECT COUNT(*) n,COALESCE(SUM(total),0) revenue FROM orders WHERE status!='cancelled'").fetchone()
         completed=c.execute("SELECT COUNT(*) n,COALESCE(SUM(total),0) revenue FROM orders WHERE status='completed'").fetchone()
         buyers=c.execute("SELECT COUNT(DISTINCT user_id) n FROM orders WHERE status!='cancelled'").fetchone()
-        users=c.execute("SELECT COUNT(*) n FROM users").fetchone()
-        new_users_today=c.execute("SELECT COUNT(*) n FROM users WHERE date(created_at)=date('now')").fetchone()
-        new_users_30d=c.execute("SELECT COUNT(*) n FROM users WHERE created_at>=datetime('now','-30 days')").fetchone()
+        users=c.execute("SELECT COUNT(*) n FROM users WHERE id!=?",(ADMIN,)).fetchone()
+        new_users_today=c.execute("SELECT COUNT(*) n FROM users WHERE id!=? AND date(created_at)=date('now')",(ADMIN,)).fetchone()
+        new_users_30d=c.execute("SELECT COUNT(*) n FROM users WHERE id!=? AND created_at>=datetime('now','-30 days')",(ADMIN,)).fetchone()
         repeat_buyers=c.execute("SELECT COUNT(*) n FROM (SELECT user_id FROM orders WHERE status!='cancelled' GROUP BY user_id HAVING COUNT(*)>1)").fetchone()
         today=c.execute("SELECT COUNT(*) n,COALESCE(SUM(total),0) revenue FROM orders WHERE status!='cancelled' AND date(created_at)=date('now')").fetchone()
         month=c.execute("SELECT COUNT(*) n,COALESCE(SUM(total),0) revenue FROM orders WHERE status!='cancelled' AND created_at>=datetime('now','-30 days')").fetchone()
@@ -958,6 +958,32 @@ async def api_admin_stats(req):
         referrals=c.execute("SELECT COUNT(*) n,COALESCE(SUM(amount),0) amount FROM referral_rewards").fetchone()
         referral_reward=float(c.execute("SELECT value FROM settings WHERE key='referral_reward'").fetchone()[0])
     return web.json_response({"users":users["n"],"buyers":buyers["n"],"new_users_today":new_users_today["n"],"new_users_30d":new_users_30d["n"],"repeat_buyers":repeat_buyers["n"],"referral_reward":referral_reward,"orders":total["n"],"revenue":float(total["revenue"] or 0),"completed_orders":completed["n"],"completed_revenue":float(completed["revenue"] or 0),"today":{"orders":today["n"],"revenue":float(today["revenue"] or 0)},"last30":{"orders":month["n"],"revenue":float(month["revenue"] or 0)},"cancelled":{"orders":cancelled["n"],"amount":float(cancelled["amount"] or 0)},"referrals":{"count":referrals["n"],"paid":float(referrals["amount"] or 0)},"popular":popular,"daily":recent})
+
+async def api_admin_reset_stats(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Не удалось проверить Telegram."},status=401)
+    if not isadmin(uid):return web.json_response({"message":"Недостаточно прав."},status=403)
+    try:
+        body=await req.json()
+        if body.get("confirm")!="RESET_USERS_AND_STATS":
+            return web.json_response({"message":"Подтверждение не пройдено."},status=400)
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            # Remove dependent/user activity data first; keep the product/catalog tables and files untouched.
+            for table in ("ticket_messages","broadcast_logs","order_items","balance_transactions","topup_requests","referral_rewards","orders","cart_items","polling_cart","favorites","tickets","broadcasts"):
+                c.execute(f"DELETE FROM {table}")
+            if ADMIN:
+                c.execute("DELETE FROM users WHERE id!=?",(ADMIN,))
+                c.execute("UPDATE users SET balance=0,banned=0,referred_by=NULL WHERE id=?",(ADMIN,))
+                c.execute("INSERT OR IGNORE INTO users(id,username,name,banned,balance) VALUES(?, '', 'Главный администратор',0,0)",(ADMIN,))
+            else:
+                c.execute("DELETE FROM users")
+            for table in ("orders","order_items","balance_transactions","topup_requests","referral_rewards","broadcasts","broadcast_logs","tickets","ticket_messages"):
+                c.execute("DELETE FROM sqlite_sequence WHERE name=?",(table,))
+        return web.json_response({"ok":True,"message":"Пользователи и статистика очищены. Каталог и товары сохранены."})
+    except Exception:
+        logging.exception("Could not reset shop statistics")
+        return web.json_response({"message":"Не удалось очистить статистику."},status=500)
 
 async def api_admin_settings(req):
     uid=verified_user(req)
@@ -1432,6 +1458,7 @@ async def webserver():
     app.router.add_post("/api/favorites",api_favorites)
     app.router.add_get("/api/referrals",api_referrals)
     app.router.add_get("/api/admin/stats",api_admin_stats)
+    app.router.add_post("/api/admin/reset-stats",api_admin_reset_stats)
     app.router.add_post("/api/admin/settings",api_admin_settings)
     app.router.add_post("/api/admin/broadcast",api_admin_broadcast)
     app.router.add_get("/api/admin/broadcasts",api_admin_broadcasts)
