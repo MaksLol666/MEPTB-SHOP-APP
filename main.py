@@ -999,8 +999,8 @@ async def api_admin_settings(req):
 async def run_broadcast(bid,message=None):
     with db() as c:
         job=c.execute("SELECT * FROM broadcasts WHERE id=?",(bid,)).fetchone()
-        total=c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-        ids=[x["id"] for x in c.execute("SELECT u.id FROM users u WHERE NOT EXISTS(SELECT 1 FROM broadcast_logs l WHERE l.broadcast_id=? AND l.user_id=u.id) ORDER BY u.id",(bid,)).fetchall()]
+        total=c.execute("SELECT COUNT(*) FROM users WHERE banned=0 AND id!=?",(ADMIN,)).fetchone()[0]
+        ids=[x["id"] for x in c.execute("SELECT u.id FROM users u WHERE u.banned=0 AND u.id!=? AND NOT EXISTS(SELECT 1 FROM broadcast_logs l WHERE l.broadcast_id=? AND l.user_id=u.id) ORDER BY u.id",(ADMIN,bid)).fetchall()]
     if not job:return
     message=message or job["message"];photo=job["photo_url"] or "";button_text=job["button_text"] or "";button_url=job["button_url"] or ""
     markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=button_text[:40],url=button_url)]]) if button_text and button_url.startswith("https://") else None
@@ -1015,10 +1015,13 @@ async def run_broadcast(bid,message=None):
             sent+=1;status="sent";error=None
         except Exception as exc:
             failed+=1;status="failed";error=str(exc)[:300]
+            error_lower=error.lower()
+            if any(marker in error_lower for marker in ("bot was blocked by the user","user is deactivated","chat not found","bot can't initiate conversation")):
+                with db() as c:c.execute("UPDATE users SET banned=1 WHERE id=?",(target,))
         with db() as c:
             c.execute("INSERT OR IGNORE INTO broadcast_logs(broadcast_id,user_id,status,error) VALUES(?,?,?,?)",(bid,target,status,error))
             c.execute("UPDATE broadcasts SET sent=?,failed=? WHERE id=?",(sent,failed,bid))
-        await asyncio.sleep(0.055)
+        await asyncio.sleep(0.06)
     with db() as c:c.execute("UPDATE broadcasts SET status='completed',finished_at=CURRENT_TIMESTAMP WHERE id=?",(bid,))
 
 async def api_admin_broadcast(req):
