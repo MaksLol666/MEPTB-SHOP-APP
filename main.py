@@ -130,7 +130,9 @@ def init():
             if 'image_url' not in cols:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN image_url TEXT DEFAULT ''")
         c.execute("INSERT OR IGNORE INTO cart_items(user_id,product_id,quantity) SELECT user_id,product_id,MIN(99,MAX(1,quantity)) FROM polling_cart")
-        c.execute("UPDATE catalogs SET title='BS Supercell Store' WHERE title='Brawl Stars'")
+        if not c.execute("SELECT value FROM settings WHERE key='rename_brawl_catalog_v1'").fetchone():
+            c.execute("UPDATE catalogs SET title='BS Supercell Store' WHERE title='Brawl Stars'")
+            c.execute("INSERT INTO settings(key,value) VALUES('rename_brawl_catalog_v1','1')")
         if not c.execute("SELECT id FROM catalogs LIMIT 1").fetchone():
             c.execute("INSERT INTO catalogs(title,emoji) VALUES('BS Supercell Store','🎮'),('OpenAI','🤖')")
 
