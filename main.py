@@ -429,10 +429,10 @@ async def publish_polling_review(user,oid,rating,comment):
         if cur.rowcount!=1: raise ValueError("На этот заказ уже оставлен отзыв.")
         items=c.execute("SELECT title,line_total FROM order_items WHERE order_id=?",(oid,)).fetchall()
     uname="@"+order["username"] if order["username"] else f"ID {user.id}"
-    purchase="; ".join(f"{x['title']} — {float(x['line_total']):.2f} ₽" for x in items)
+    purchase="\n".join(f"{x['title']} — {float(x['line_total']):.2f} ₽" for x in items)
     stars="⭐"*rating+"★"*(5-rating)
     safe_comment=html.escape(comment.strip()) if comment.strip() else "без комментария"
-    message=premium_text(f"🗣️ <b>Отзыв от <i>{html.escape(uname)}</i> №{oid}</b>\n\n🛍️ <b>Покупка: {html.escape(purchase)}</b>\n\n<b>{stars}</b>\n<blockquote>{safe_comment}</blockquote>")
+    message=premium_text(f"🗣️ <b>Отзыв от <i>{html.escape(uname)}</i> №{oid}</b>\n\n🛍️ <b>Покупка:</b>\n{html.escape(purchase)}\n\n<b>Итого: {float(order['total']):.2f} ₽</b>\n\n<b>{stars}</b>\n<blockquote>{safe_comment}</blockquote>")
     await bot.send_message(-1005757459127,message,parse_mode="HTML")
 
 @dp.callback_query(F.data.startswith("review_skip:"))
