@@ -1,4 +1,4 @@
-import asyncio, hashlib, hmac, json, os, sqlite3, time, math, logging, uuid, io, shutil, aiohttp, xml.etree.ElementTree as ET
+import asyncio, html, hashlib, hmac, json, os, sqlite3, time, math, logging, uuid, io, shutil, aiohttp, xml.etree.ElementTree as ET
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
@@ -84,6 +84,7 @@ def init():
         CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT,name TEXT,banned INTEGER DEFAULT 0,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'new',total REAL NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,admin_note TEXT DEFAULT '',email TEXT DEFAULT '',FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS order_items(id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL,product_id INTEGER NOT NULL,title TEXT NOT NULL,unit_price REAL NOT NULL,quantity INTEGER NOT NULL,line_total REAL NOT NULL,FOREIGN KEY(order_id) REFERENCES orders(id));
+        CREATE TABLE IF NOT EXISTS order_reviews(id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL UNIQUE,user_id INTEGER NOT NULL,rating INTEGER NOT NULL,comment TEXT NOT NULL DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(order_id) REFERENCES orders(id));
         CREATE TABLE IF NOT EXISTS balance_transactions(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,amount REAL NOT NULL,type TEXT NOT NULL,description TEXT NOT NULL,order_id INTEGER,created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS topup_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,amount REAL NOT NULL,status TEXT NOT NULL DEFAULT 'pending',created_at TEXT DEFAULT CURRENT_TIMESTAMP,processed_at TEXT DEFAULT NULL,FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS polling_cart(user_id INTEGER NOT NULL,product_id INTEGER NOT NULL,quantity INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(user_id,product_id),FOREIGN KEY(user_id) REFERENCES users(id),FOREIGN KEY(product_id) REFERENCES products(id));
@@ -171,9 +172,10 @@ def kb(uid):
     if URL.startswith("https://") and "YOUR-DOMAIN" not in URL:
         rows.append([InlineKeyboardButton(text="Открыть Mini App",web_app=WebAppInfo(url=APP_URL),style="danger",icon_custom_emoji_id="5282843764451195532")])
     rows += [[InlineKeyboardButton(text="Каталог",callback_data="catalogs",icon_custom_emoji_id="5193065010795911968"),InlineKeyboardButton(text="Корзина",callback_data="pollcart",icon_custom_emoji_id="5400090058030075645")],[InlineKeyboardButton(text="Избранное",callback_data="favorites",icon_custom_emoji_id="5337080053119336309"),InlineKeyboardButton(text="Покупки",callback_data="myorders",icon_custom_emoji_id="5381975814415866082")],[InlineKeyboardButton(text="Баланс",callback_data="balance",icon_custom_emoji_id="5231449120635370684"),InlineKeyboardButton(text="Пополнить баланс",callback_data="topup_start",style="success")],[InlineKeyboardButton(text="Рефералы",callback_data="referrals",icon_custom_emoji_id="5260399854500191689"),InlineKeyboardButton(text="Поддержка",callback_data="support",icon_custom_emoji_id="5444965061749644170")]]
-    rows.append([InlineKeyboardButton(text="DSS",url="https://t.me/DSStore_APP",style="primary",icon_custom_emoji_id="5454232261144616726")])
+    rows.append([InlineKeyboardButton(text="Отзывы",url="https://t.me/MEPTB_SHOP_OTZOV",icon_custom_emoji_id="5271604874419647061")])
     if isadmin(uid):
         rows.append([InlineKeyboardButton(text="Админ-панель",callback_data="admin",icon_custom_emoji_id="5341715473882955310")])
+    rows.append([InlineKeyboardButton(text="DSS",url="https://t.me/DSStore_APP",style="primary",icon_custom_emoji_id="5454232261144616726")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 @dp.message(CommandStart())
@@ -389,6 +391,63 @@ async def polling_fav_add(q):
         if c.execute("SELECT 1 FROM products WHERE id=? AND active=1",(pid,)).fetchone():
             c.execute("INSERT OR IGNORE INTO favorites(user_id,product_id) VALUES(?,?)",(q.from_user.id,pid))
     await q.answer("Добавлено в избранное.")
+
+REVIEW_INPUT={}
+
+@dp.callback_query(F.data.startswith("review:"))
+async def polling_review_start(q):
+    try: oid=int(q.data.split(":",1)[1])
+    except (ValueError,IndexError): return await q.answer("Некорректный заказ.",show_alert=True)
+    with db() as c:
+        order=c.execute("SELECT id,status FROM orders WHERE id=? AND user_id=?",(oid,q.from_user.id)).fetchone()
+        existing=c.execute("SELECT 1 FROM order_reviews WHERE order_id=?",(oid,)).fetchone()
+    if not order or order["status"]!="completed": return await q.answer("Оставить отзыв можно только после выполненного заказа.",show_alert=True)
+    if existing: return await q.answer("Отзыв на этот заказ уже оставлен.",show_alert=True)
+    buttons=[[InlineKeyboardButton(text=f"{'⭐'*n}{'☆'*(5-n)}",callback_data=f"reviewrate:{oid}:{n}")] for n in range(5,0,-1)]
+    await q.message.answer("Оцени покупку от 1 до 5 звёзд:",reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    await q.answer()
+
+@dp.callback_query(F.data.startswith("reviewrate:"))
+async def polling_review_rating(q):
+    try: _,oid_s,rating_s=q.data.split(":");oid=int(oid_s);rating=int(rating_s)
+    except (ValueError,TypeError): return await q.answer("Некорректная оценка.",show_alert=True)
+    if rating not in range(1,6): return await q.answer("Оценка должна быть от 1 до 5.",show_alert=True)
+    with db() as c:
+        order=c.execute("SELECT id,status FROM orders WHERE id=? AND user_id=?",(oid,q.from_user.id)).fetchone()
+        exists=c.execute("SELECT 1 FROM order_reviews WHERE order_id=?",(oid,)).fetchone()
+    if not order or order["status"]!="completed" or exists: return await q.answer("Этот заказ больше нельзя оценить.",show_alert=True)
+    REVIEW_INPUT[q.from_user.id]=(oid,rating)
+    await q.message.answer("Напиши комментарий к отзыву или нажми «Без комментария».",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Без комментария",callback_data=f"review_skip:{oid}")]]))
+    await q.answer()
+
+async def publish_polling_review(user,oid,rating,comment):
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        order=c.execute("SELECT o.id,o.total,o.status,u.username FROM orders o LEFT JOIN users u ON u.id=o.user_id WHERE o.id=? AND o.user_id=?",(oid,user.id)).fetchone()
+        if not order or order["status"]!="completed": raise ValueError("Отзыв доступен только после выполненного заказа.")
+        cur=c.execute("INSERT OR IGNORE INTO order_reviews(order_id,user_id,rating,comment) VALUES(?,?,?,?)",(oid,user.id,rating,comment[:1500]))
+        if cur.rowcount!=1: raise ValueError("На этот заказ уже оставлен отзыв.")
+        items=c.execute("SELECT title,line_total FROM order_items WHERE order_id=?",(oid,)).fetchall()
+    uname="@"+order["username"] if order["username"] else f"ID {user.id}"
+    purchase="; ".join(f"{x['title']} — {float(x['line_total']):.2f} ₽" for x in items)
+    stars="⭐"*rating+"☆"*(5-rating)
+    safe_comment=html.escape(comment.strip()) if comment.strip() else "без комментария"
+    message=premium_text(f"🗣️ <b>Отзыв от <i>{html.escape(uname)}</i> №{oid}</b>\n\n🛍️ <b>Покупка: {html.escape(purchase)} · {float(order['total']):.2f} ₽</b>\n\n<b>{stars}</b>\n<blockquote>{safe_comment}</blockquote>")
+    await bot.send_message(-1005757459127,message,parse_mode="HTML")
+
+@dp.callback_query(F.data.startswith("review_skip:"))
+async def polling_review_skip(q):
+    try: oid=int(q.data.split(":",1)[1]); pending=REVIEW_INPUT.get(q.from_user.id)
+    except (ValueError,IndexError): return await q.answer("Ошибка.",show_alert=True)
+    if not pending or pending[0]!=oid: return await q.answer("Сначала выбери оценку.",show_alert=True)
+    try:
+        await publish_polling_review(q.from_user,oid,pending[1],"")
+        REVIEW_INPUT.pop(q.from_user.id,None)
+        await q.message.answer("✅ Спасибо! Отзыв опубликован.")
+    except Exception as exc:
+        logging.exception("Could not publish polling review")
+        await q.message.answer(f"Не удалось отправить отзыв: {exc}")
+    await q.answer()
 
 @dp.callback_query(F.data=="myorders")
 async def polling_my_orders(q):
@@ -720,6 +779,16 @@ async def support_messages(m):
             logging.exception("Could not send admin support reply")
             await m.reply("Не удалось отправить сообщение покупателю. Проверь, не заблокировал ли он бота.")
         return
+    if m.from_user.id in REVIEW_INPUT and m.text:
+        oid,rating=REVIEW_INPUT[m.from_user.id]
+        try:
+            await publish_polling_review(m.from_user,oid,rating,m.text)
+            REVIEW_INPUT.pop(m.from_user.id,None)
+            return await m.answer("✅ Спасибо! Отзыв опубликован.")
+        except Exception as exc:
+            logging.exception("Could not publish polling review")
+            REVIEW_INPUT.pop(m.from_user.id,None)
+            return await m.answer(f"Не удалось отправить отзыв: {exc}")
     if m.text and m.text.startswith("/"):
         return
     if m.from_user.id in POLL_EMAIL_INPUT and m.text:
@@ -1088,7 +1157,11 @@ async def change_order_status(oid,status):
                         reward_info=(invited["referred_by"],reward)
         user_id=o["user_id"]
     messages={"processing":f"Заказ #{oid} принят в работу.","executing":f"Заказ #{oid}: выполняем ваш заказ.","completed":f"Заказ #{oid} выполнен. Спасибо за покупку!","cancelled":f"Заказ #{oid} отменён, средства возвращены на баланс."}
-    try:await bot.send_message(user_id,messages[status])
+    try:
+        if status=="completed":
+            await bot.send_message(user_id,messages[status],reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Оставить отзыв",callback_data=f"review:{oid}",icon_custom_emoji_id="5787190061644647815")]]))
+        else:
+            await bot.send_message(user_id,messages[status])
     except Exception:logging.exception("Could not notify customer about order status")
     if reward_info:
         try:await bot.send_message(reward_info[0],f"🎉 Твой реферал совершил первую выполненную покупку! На баланс начислено {reward_info[1]:.2f} ₽.")
