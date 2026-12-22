@@ -171,7 +171,7 @@ def kb(uid):
     if URL.startswith("https://") and "YOUR-DOMAIN" not in URL:
         rows.append([InlineKeyboardButton(text="Открыть Mini App",web_app=WebAppInfo(url=APP_URL),style="danger",icon_custom_emoji_id="5282843764451195532")])
     rows += [[InlineKeyboardButton(text="Каталог",callback_data="catalogs",icon_custom_emoji_id="5193065010795911968"),InlineKeyboardButton(text="Корзина",callback_data="pollcart",icon_custom_emoji_id="5400090058030075645")],[InlineKeyboardButton(text="Избранное",callback_data="favorites",icon_custom_emoji_id="5337080053119336309"),InlineKeyboardButton(text="Покупки",callback_data="myorders",icon_custom_emoji_id="5381975814415866082")],[InlineKeyboardButton(text="Баланс",callback_data="balance",icon_custom_emoji_id="5231449120635370684"),InlineKeyboardButton(text="Пополнить баланс",callback_data="topup_start",style="success")],[InlineKeyboardButton(text="Рефералы",callback_data="referrals",icon_custom_emoji_id="5260399854500191689"),InlineKeyboardButton(text="Поддержка",callback_data="support",icon_custom_emoji_id="5444965061749644170")]]
-    rows.append([InlineKeyboardButton(text="DSStore",url="https://t.me/DSStore_APP",style="primary",icon_custom_emoji_id="5454232261144616726")])
+    rows.append([InlineKeyboardButton(text="DSS",url="https://t.me/DSStore_APP",style="primary",icon_custom_emoji_id="5454232261144616726")])
     if isadmin(uid):
         rows.append([InlineKeyboardButton(text="Админ-панель",callback_data="admin",icon_custom_emoji_id="5341715473882955310")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
