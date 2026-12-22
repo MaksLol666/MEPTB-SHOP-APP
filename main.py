@@ -154,7 +154,7 @@ PREMIUM_BUTTON_EMOJI_IDS={
  "✨":"5282843764451195532","🛍":"5193065010795911968","🛒":"5400090058030075645","📦":"5381975814415866082","💳":"5231449120635370684","🎁":"5260399854500191689","🎧":"5444965061749644170","⚙️":"5341715473882955310","⭐":"5337080053119336309",
  "🎮":"5384283105207001296","🤖":"5310259124817134249"
 }
-PREMIUM_TEXT_EMOJI_IDS={"💎":"5294356901029486188","💳":"5213473832098084979","✉️":"5913236481220022288","ℹ️":"5334544901428229844","🛍️":"5193065010795911968","🛍":"5193065010795911968","⬅️":"5219861831446705632","🖤":"5289738763214297483"}
+PREMIUM_TEXT_EMOJI_IDS={"💎":"5294356901029486188","💳":"5213473832098084979","✉️":"5913236481220022288","ℹ️":"5334544901428229844","🛍️":"5193065010795911968","🛍":"5193065010795911968","⬅️":"5219861831446705632","🖤":"5289738763214297483","🗣️":"5787190061644647815","⭐":"5438496463044752972"}
 def catalog_emoji_id(emoji):
     return PREMIUM_BUTTON_EMOJI_IDS.get(str(emoji or "").strip())
 def standard_emoji_id(emoji):
@@ -430,7 +430,7 @@ async def publish_polling_review(user,oid,rating,comment):
         items=c.execute("SELECT title,line_total FROM order_items WHERE order_id=?",(oid,)).fetchall()
     uname="@"+order["username"] if order["username"] else f"ID {user.id}"
     purchase="; ".join(f"{x['title']} — {float(x['line_total']):.2f} ₽" for x in items)
-    stars="⭐"*rating+"☆"*(5-rating)
+    stars="⭐"*rating+"★"*(5-rating)
     safe_comment=html.escape(comment.strip()) if comment.strip() else "без комментария"
     message=premium_text(f"🗣️ <b>Отзыв от <i>{html.escape(uname)}</i> №{oid}</b>\n\n🛍️ <b>Покупка: {html.escape(purchase)} · {float(order['total']):.2f} ₽</b>\n\n<b>{stars}</b>\n<blockquote>{safe_comment}</blockquote>")
     await bot.send_message(-1005757459127,message,parse_mode="HTML")
