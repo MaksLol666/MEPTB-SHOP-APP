@@ -432,7 +432,7 @@ async def publish_polling_review(user,oid,rating,comment):
     purchase="; ".join(f"{x['title']} — {float(x['line_total']):.2f} ₽" for x in items)
     stars="⭐"*rating+"★"*(5-rating)
     safe_comment=html.escape(comment.strip()) if comment.strip() else "без комментария"
-    message=premium_text(f"🗣️ <b>Отзыв от <i>{html.escape(uname)}</i> №{oid}</b>\n\n🛍️ <b>Покупка: {html.escape(purchase)} · {float(order['total']):.2f} ₽</b>\n\n<b>{stars}</b>\n<blockquote>{safe_comment}</blockquote>")
+    message=premium_text(f"🗣️ <b>Отзыв от <i>{html.escape(uname)}</i> №{oid}</b>\n\n🛍️ <b>Покупка: {html.escape(purchase)}</b>\n\n<b>{stars}</b>\n<blockquote>{safe_comment}</blockquote>")
     await bot.send_message(-1005757459127,message,parse_mode="HTML")
 
 @dp.callback_query(F.data.startswith("review_skip:"))
@@ -765,6 +765,16 @@ async def polling_topup_amount(m):
 async def support_messages(m):
     if not m.from_user or m.chat.type!="private":
         return
+    if m.from_user.id in REVIEW_INPUT and m.text:
+        oid,rating=REVIEW_INPUT[m.from_user.id]
+        try:
+            await publish_polling_review(m.from_user,oid,rating,m.text)
+            REVIEW_INPUT.pop(m.from_user.id,None)
+            return await m.answer("✅ Спасибо! Отзыв опубликован.")
+        except Exception as exc:
+            logging.exception("Could not publish polling review")
+            REVIEW_INPUT.pop(m.from_user.id,None)
+            return await m.answer(f"Не удалось отправить отзыв: {exc}")
     if isadmin(m.from_user.id):
         if not m.reply_to_message:
             return
@@ -779,16 +789,6 @@ async def support_messages(m):
             logging.exception("Could not send admin support reply")
             await m.reply("Не удалось отправить сообщение покупателю. Проверь, не заблокировал ли он бота.")
         return
-    if m.from_user.id in REVIEW_INPUT and m.text:
-        oid,rating=REVIEW_INPUT[m.from_user.id]
-        try:
-            await publish_polling_review(m.from_user,oid,rating,m.text)
-            REVIEW_INPUT.pop(m.from_user.id,None)
-            return await m.answer("✅ Спасибо! Отзыв опубликован.")
-        except Exception as exc:
-            logging.exception("Could not publish polling review")
-            REVIEW_INPUT.pop(m.from_user.id,None)
-            return await m.answer(f"Не удалось отправить отзыв: {exc}")
     if m.text and m.text.startswith("/"):
         return
     if m.from_user.id in POLL_EMAIL_INPUT and m.text:
