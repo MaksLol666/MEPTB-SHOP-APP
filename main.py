@@ -1040,7 +1040,7 @@ async def api_admin_reset_stats(req):
         with db() as c:
             c.execute("BEGIN IMMEDIATE")
             # Remove dependent/user activity data first; keep the product/catalog tables and files untouched.
-            for table in ("ticket_messages","broadcast_logs","order_items","balance_transactions","topup_requests","referral_rewards","orders","cart_items","polling_cart","favorites","tickets","broadcasts"):
+            for table in ("ticket_messages","broadcast_logs","order_reviews","order_items","balance_transactions","topup_requests","referral_rewards","orders","cart_items","polling_cart","favorites","tickets","broadcasts"):
                 c.execute(f"DELETE FROM {table}")
             if ADMIN:
                 c.execute("DELETE FROM users WHERE id!=?",(ADMIN,))
@@ -1048,7 +1048,7 @@ async def api_admin_reset_stats(req):
                 c.execute("INSERT OR IGNORE INTO users(id,username,name,banned,balance) VALUES(?, '', 'Главный администратор',0,0)",(ADMIN,))
             else:
                 c.execute("DELETE FROM users")
-            for table in ("orders","order_items","balance_transactions","topup_requests","referral_rewards","broadcasts","broadcast_logs","tickets","ticket_messages"):
+            for table in ("orders","order_items","order_reviews","balance_transactions","topup_requests","referral_rewards","broadcasts","broadcast_logs","tickets","ticket_messages"):
                 c.execute("DELETE FROM sqlite_sequence WHERE name=?",(table,))
         return web.json_response({"ok":True,"message":"Пользователи и статистика очищены. Каталог и товары сохранены."})
     except Exception:
