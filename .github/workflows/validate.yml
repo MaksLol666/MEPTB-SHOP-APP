@@ -3,6 +3,7 @@ name: Validate store code
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 jobs:
@@ -16,6 +17,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+      - name: Install runtime dependencies
+        run: pip install -r requirements.txt
+      - name: Run store regression tests
+        run: python -m unittest discover -s tests -v
       - name: Check Python syntax
         run: python -m py_compile main.py
       - name: Check Mini App JavaScript syntax

@@ -92,3 +92,8 @@ The initial Brawl Stars and OpenAI catalogs are seeded automatically. Their cate
 - /broadcast TEXT starts a text broadcast from the polling bot. Mini App admin → Broadcast supports text, an optional HTTPS image URL and an optional HTTPS URL button, with sent/failed counters.
 - Admin order status flow: new → processing → executing → completed. Cancellation refunds the buyer and restores finite stock. A referral reward is issued only once, when an invited user's order first reaches completed.
 - Referral reward amount is configurable by the main admin; the default is 50 RUB and 0 disables rewards.
+
+## Regression checks
+Run `python -m unittest discover -s tests -v` after installing the dependencies. Tests use an isolated temporary database and mock Telegram messages. They cover authentication, shared cart, checkout and cancellation, top-up idempotency, review publishing, and statistics reset. No live orders or users are modified.
+
+Stock value -1 means sold out; 0 remains unlimited. Admins can view hidden/sold-out items, change visibility, and replenish them without creating a new product. Gmail is for order-related contact only; never request or forward passwords or verification codes.
