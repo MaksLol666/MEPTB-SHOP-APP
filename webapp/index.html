@@ -149,6 +149,11 @@ h3 { font-size: 16px; }
 .grid-2 { display: grid; grid-template-columns: repeat(auto-fit,minmax(75px,1fr)); gap: 8px; }
 .grid-2 .field { margin: 0; }
 .btn { min-height: 44px; border: 1px solid #b092d73a; border-radius: 11px; background: #2a203b; padding: 10px 13px; line-height: 1.35; }
+.sbp-btn { display:flex;align-items:center;justify-content:center;gap:8px; width:100%; min-height:46px; background:#183f50; border:1px solid #6acfd77a; color:#e7fdff; font-weight:800; }
+.sbp-btn .sbp-mark { display:inline-grid;place-items:center; width:24px;height:24px; border-radius:8px;background:#d3fcf4; color:#13565d; flex-shrink:0; }
+.sbp-row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin:8px 0; padding:10px; border:1px solid #4a3b61; border-radius:12px; overflow-wrap:anywhere; }
+.sbp-row .btn { flex:1 0 100%; }
+.sbp-status {font-size:13px;font-weight:700;color:#b6e8c8;}
 .btn.topup-green { background: #17603d; border: 1px solid #67e8a474; color: #e7fff0; font-weight: 800; box-shadow: 0 4px 16px #2adf6c13; }
 .panel form > .btn, #checkoutBtn { margin-top: 7px; width: 100%; }
 #checkoutOwnUsername { width: 100%; margin-bottom: 7px; }
@@ -383,7 +388,38 @@ async function refreshCart(){
  finally{checkoutBusy=false;if(view==="cart")syncCartControls()}
 }
 function showToast(t){try{if(tg&&tg.showAlert)tg.showAlert(t);else alert(t)}catch(e){console.warn(t)}}
-async function showProfile(){view="profile";setContent('<h1>Мой аккаунт</h1><div class="loading">Загружаем…</div>');try{const a=await accountData();const rr=await fetch("/api/referrals",{headers:{"X-Telegram-Init-Data":tg.initData},cache:"no-store"});const ref=await rr.json();if(!rr.ok)throw Error(ref.message||"Не удалось загрузить рефералов");if(view!=="profile")return;const u=tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user;let html='<div class="panel"><b>'+esc(u?u.first_name:"Покупатель")+'</b><div class="muted">Баланс</div><div class="price" style="font-size:30px">'+rub(a.balance)+'</div><form id="topupForm"><label class="field"><span>Сумма пополнения, ₽</span><input name="amount" type="number" min="10" max="100000" step=".01" required></label><button class="btn topup-green" type="submit">🟢 Пополнить баланс</button><div id="topupStatus" class="status"></div></form><div class="muted">Заявка будет подтверждена администратором вручную.</div></div><div class="panel"><h2>🎁 Реферальная программа</h2><div>Приглашено: <b>'+ref.invited+'</b> · Покупателей: <b>'+ref.buyers+'</b></div><div>Заработано: <b>'+rub(ref.earned)+'</b></div><div class="muted">Награда за первую выполненную покупку: '+rub(ref.reward)+'</div><input id="refLink" readonly value="'+esc(ref.link)+'" style="width:100%;margin:10px 0;padding:10px;background:#100d18;color:#fff;border:1px solid #4a3b61;border-radius:10px"><button class="btn" id="copyRef">Скопировать ссылку</button></div><button class="btn" data-action="favorites">⭐ Открыть избранное</button><h2>История заказов</h2>'+(a.orders.map(o=>'<div class="panel"><b>Заказ #'+o.id+'</b> · '+orderStatus(o.status)+'<div>'+rub(o.total)+'</div><div class="muted">'+esc(deliveryDisplay(o))+'</div><div class="muted">'+esc(o.created_at)+'</div></div>').join("")||'<div class="empty">Заказов пока нет.</div>')+'<h2>История баланса</h2>'+(a.transactions.map(t=>'<div class="panel">'+esc(t.description)+'<b> '+(t.amount>0?"+":"")+rub(t.amount)+'</b></div>').join("")||'<div class="empty">Операций пока нет.</div>')+'<button class="btn" data-action="home">← В магазин</button>';setContent(html);bindActions();document.getElementById("copyRef").onclick=()=>{const el=document.getElementById("refLink");el.select();if(navigator.clipboard)navigator.clipboard.writeText(ref.link);else document.execCommand("copy");showToast("Реферальная ссылка скопирована")};document.getElementById("topupForm").onsubmit=async e=>{e.preventDefault();const f=e.currentTarget,btn=f.querySelector("button"),st=document.getElementById("topupStatus");btn.disabled=true;try{const r=await fetch("/api/topups",{method:"POST",headers:{"Content-Type":"application/json","X-Telegram-Init-Data":tg.initData},body:JSON.stringify({amount:new FormData(f).get("amount")})});const j=await r.json();if(!r.ok)throw Error(j.message||"Ошибка");st.textContent="✓ "+j.message;f.reset()}catch(err){st.className="status error";st.textContent=err.message}finally{btn.disabled=false}}}catch(e){setContent('<div class="empty">'+esc(e.message)+'</div>')}}
+function sbpIcon(){return '<span class="sbp-mark" aria-hidden="true">⚡</span>'}
+function duckgoStatus(status){return ({pending:"Ожидает оплаты",paid:"Оплачен",test_paid:"Тест подтверждён"})[status]||status}
+function duckgoPayLink(url){return '<a class="btn sbp-btn" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer" data-duckgo-link>'+sbpIcon()+'Перейти к оплате</a>'}
+function duckgoHistory(a){
+ const entries=a.duckgo_payments||[];
+ if(!entries.length)return "";
+ return '<div class="panel"><h2>СБП №1 · Счета</h2>'+entries.map(p=>'<div class="sbp-row"><div><b>'+rub(p.amount)+'</b><div class="muted">'+esc(p.created_at)+(p.mode==="test"?" · тест":"")+'</div></div><span class="sbp-status">'+esc(duckgoStatus(p.status))+'</span>'+(p.payment_url?duckgoPayLink(p.payment_url):"")+'</div>').join("")+'<button type="button" class="btn" id="refreshDuckgo">Обновить статус</button></div>';
+}
+function bindDuckgoLinks(container){
+ container.querySelectorAll("[data-duckgo-link]").forEach(link=>link.onclick=e=>{
+  if(tg&&typeof tg.openLink==="function"){
+   try{tg.openLink(link.href);e.preventDefault()}catch(_){}
+  }
+ });
+}
+async function submitTopup(e){
+ e.preventDefault();const f=e.currentTarget,buttons=Array.from(f.querySelectorAll('button[type="submit"]')),st=document.getElementById("topupStatus");
+ const duckgo=e.submitter?.value==="duckgo",amount=new FormData(f).get("amount");
+ buttons.forEach(b=>b.disabled=true);st.className="status";st.textContent=duckgo?"Создаём счёт…":"Отправляем заявку…";
+ try{
+  const path=duckgo?"/api/payments/duckgo/create":"/api/topups";
+  const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Telegram-Init-Data":tg.initData},body:JSON.stringify({amount})}),j=await r.json();
+  if(!r.ok)throw Error(j.message||"Не удалось создать счёт");
+  if(duckgo){
+   if(!j.payment_url)throw Error("Платёжная ссылка недоступна.");
+   st.innerHTML='<div>Счёт на <b>'+rub(j.amount)+'</b> создан. '+(j.mode==="test"?"Тест: баланс не изменится. ":"")+'После подтверждения платёжной системой статус обновится.</div>'+duckgoPayLink(j.payment_url)+'<button type="button" class="btn" id="checkNewDuckgo">Проверить оплату</button>';
+   bindDuckgoLinks(st);document.getElementById("checkNewDuckgo").onclick=showProfile;
+  }else{st.textContent="✓ "+j.message;}
+  f.reset();
+ }catch(err){st.className="status error";st.textContent=err.message}finally{buttons.forEach(b=>b.disabled=false)}
+}
+async function showProfile(){view="profile";setContent('<h1>Мой аккаунт</h1><div class="loading">Загружаем…</div>');try{const a=await accountData();const rr=await fetch("/api/referrals",{headers:{"X-Telegram-Init-Data":tg.initData},cache:"no-store"});const ref=await rr.json();if(!rr.ok)throw Error(ref.message||"Не удалось загрузить рефералов");if(view!=="profile")return;const u=tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user;let html='<div class="panel"><b>'+esc(u?u.first_name:"Покупатель")+'</b><div class="muted">Баланс</div><div class="price" style="font-size:30px">'+rub(a.balance)+'</div><form id="topupForm"><label class="field"><span>Сумма пополнения, ₽</span><input name="amount" type="number" min="10" max="100000" step=".01" required></label>'+(a.duckgo_available?'<button class="btn sbp-btn" type="submit" value="duckgo">'+sbpIcon()+'СБП №1'+(a.duckgo_mode==="test"?" · ТЕСТ":"")+'</button><div class="muted">Автоматическое зачисление после подтверждения платежа.</div>':'')+'<button class="btn topup-green" type="submit" value="manual">'+(a.duckgo_available?"Заявка администратору":"🟢 Пополнить баланс")+'</button><div id="topupStatus" class="status" aria-live="polite"></div></form><div class="muted">Ручную заявку подтверждает администратор.</div></div>'+duckgoHistory(a)+'<div class="panel"><h2>🎁 Реферальная программа</h2><div>Приглашено: <b>'+ref.invited+'</b> · Покупателей: <b>'+ref.buyers+'</b></div><div>Заработано: <b>'+rub(ref.earned)+'</b></div><div class="muted">Награда за первую выполненную покупку: '+rub(ref.reward)+'</div><input id="refLink" readonly value="'+esc(ref.link)+'" style="width:100%;margin:10px 0;padding:10px;background:#100d18;color:#fff;border:1px solid #4a3b61;border-radius:10px"><button class="btn" id="copyRef">Скопировать ссылку</button></div><button class="btn" data-action="favorites">⭐ Открыть избранное</button><h2>История заказов</h2>'+(a.orders.map(o=>'<div class="panel"><b>Заказ #'+o.id+'</b> · '+orderStatus(o.status)+'<div>'+rub(o.total)+'</div><div class="muted">'+esc(deliveryDisplay(o))+'</div><div class="muted">'+esc(o.created_at)+'</div></div>').join("")||'<div class="empty">Заказов пока нет.</div>')+'<h2>История баланса</h2>'+(a.transactions.map(t=>'<div class="panel">'+esc(t.description)+'<b> '+(t.amount>0?"+":"")+rub(t.amount)+'</b></div>').join("")||'<div class="empty">Операций пока нет.</div>')+'<button class="btn" data-action="home">← В магазин</button>';setContent(html);bindActions();document.getElementById("copyRef").onclick=()=>{const el=document.getElementById("refLink");el.select();if(navigator.clipboard)navigator.clipboard.writeText(ref.link);else document.execCommand("copy");showToast("Реферальная ссылка скопирована")};document.getElementById("topupForm").onsubmit=submitTopup;bindDuckgoLinks(root);const refresh=document.getElementById("refreshDuckgo");if(refresh)refresh.onclick=showProfile}catch(e){setContent('<div class="empty">'+esc(e.message)+'</div>')}}
 function showCart(notice){
  view="cart";
  const rows=cartRows();
@@ -523,6 +559,8 @@ try{
  if(!r.ok)throw Error(j.message||"Ошибка пополнений");
  te.innerHTML=j.requests.map(t=>'<div class="panel"><b>Заявка #'+t.id+'</b> · '+rub(t.amount)+'<div>Пользователь: '+t.user_id+'</div><div>'+esc(t.name||t.username||"Покупатель")+'</div><div class="muted">'+esc(t.created_at||"")+'</div><div class="product-actions"><button class="btn primary" data-ta="approve" data-id="'+t.id+'">✅ Принять</button><button class="btn" data-ta="reject" data-id="'+t.id+'">❌ Отклонить</button></div></div>').join("")||'<div class="empty">Нет ожидающих заявок.</div>';
  te.querySelectorAll("[data-ta]").forEach(b=>b.onclick=async()=>{b.disabled=true;try{await adminPost("/api/admin/topups/action",{request_id:b.dataset.id,action:b.dataset.ta});await setupAdminOrders()}catch(e){showToast(e.message);b.disabled=false}});
+ const sbp=j.duckgo_payments||[];
+ if(sbp.length)te.insertAdjacentHTML("beforeend",'<h3>СБП №1 · Автоматические платежи</h3>'+sbp.map(p=>'<div class="panel"><b>'+rub(p.amount_kopecks/100)+'</b> · '+esc(duckgoStatus(p.status))+'<div>Пользователь: '+esc(p.user_id)+'</div><div class="muted">'+esc(p.id)+'</div><div class="muted">'+esc(p.created_at)+(p.mode==="test"?" · ТЕСТ":"")+'</div>'+(p.provider_id?'<div>Транзакция: '+esc(p.provider_id)+'</div>':"")+'</div>').join(""));
 }catch(e){te.innerHTML='<div class="status error">'+esc(e.message)+'</div>'}
 }
 function findProduct(id){for(const c of data.catalogs)for(const k of c.categories){const p=k.products.find(x=>x.id===id);if(p)return {p,c,k}}return null}

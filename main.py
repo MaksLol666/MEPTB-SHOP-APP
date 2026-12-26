@@ -5,7 +5,7 @@ import asyncio, html, hashlib, hmac, json, os, sqlite3, time, math, logging, uui
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
-from urllib.parse import parse_qsl, quote
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from dotenv import load_dotenv
 from aiohttp import web
 from PIL import Image, ImageOps
@@ -18,7 +18,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261226-3"
+APP_VERSION="20261226-4"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -32,6 +32,16 @@ MAX_IMAGE_OUTPUT=5*1024*1024
 IMAGE_MAX_SIDE=1800
 MAX_ORDER_QUANTITY=100000
 MAX_CART_PRODUCTS=50
+
+# SCI compatibility must be confirmed in the merchant account before enabling live charges.
+DUCKGO_ENABLED=os.getenv("DUCKGO_ENABLED","0")=="1"
+DUCKGO_MODE=os.getenv("DUCKGO_MODE","test").strip().lower()
+DUCKGO_MERCHANT_ID=os.getenv("DUCKGO_MERCHANT_ID","").strip()
+DUCKGO_SECRET_1=os.getenv("DUCKGO_SECRET_1","")
+DUCKGO_SECRET_2=os.getenv("DUCKGO_SECRET_2","")
+DUCKGO_PAYMENT_URL=os.getenv("DUCKGO_PAYMENT_URL","https://pay.fk.money/").strip()
+DUCKGO_SBP_METHOD=os.getenv("DUCKGO_SBP_METHOD","42").strip()
+DUCKGO_LABEL="СБП №1"
 
 class CartChangedError(ValueError):
     """The displayed order no longer matches the current server cart."""
@@ -178,6 +188,15 @@ def init():
         CREATE TABLE IF NOT EXISTS order_items(id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL,product_id INTEGER NOT NULL,title TEXT NOT NULL,unit_price REAL NOT NULL,quantity INTEGER NOT NULL,line_total REAL NOT NULL,FOREIGN KEY(order_id) REFERENCES orders(id));
         CREATE TABLE IF NOT EXISTS order_reviews(id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL UNIQUE,user_id INTEGER NOT NULL,rating INTEGER NOT NULL,comment TEXT NOT NULL DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(order_id) REFERENCES orders(id));
         CREATE TABLE IF NOT EXISTS balance_transactions(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,amount REAL NOT NULL,type TEXT NOT NULL,description TEXT NOT NULL,order_id INTEGER,created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES users(id));
+        CREATE TABLE IF NOT EXISTS duckgo_payments(
+            id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, merchant_id TEXT NOT NULL,
+            amount_kopecks INTEGER NOT NULL CHECK(amount_kopecks BETWEEN 1000 AND 10000000),
+            mode TEXT NOT NULL CHECK(mode IN ('test','live')),
+            status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','paid','test_paid')),
+            provider_id TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            paid_at TEXT, UNIQUE(merchant_id,provider_id)
+        );
+        CREATE INDEX IF NOT EXISTS duckgo_user_idx ON duckgo_payments(user_id,created_at);
         CREATE TABLE IF NOT EXISTS topup_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,amount REAL NOT NULL,status TEXT NOT NULL DEFAULT 'pending',created_at TEXT DEFAULT CURRENT_TIMESTAMP,processed_at TEXT DEFAULT NULL,FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS polling_cart(user_id INTEGER NOT NULL,product_id INTEGER NOT NULL,quantity INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(user_id,product_id),FOREIGN KEY(user_id) REFERENCES users(id),FOREIGN KEY(product_id) REFERENCES products(id));
         CREATE TABLE IF NOT EXISTS cart_items(user_id INTEGER NOT NULL,product_id INTEGER NOT NULL,quantity INTEGER NOT NULL DEFAULT 1 CHECK(quantity BETWEEN 1 AND 100000),updated_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,product_id),FOREIGN KEY(user_id) REFERENCES users(id));
@@ -653,6 +672,7 @@ async def polling_fav_add(q):
 REVIEW_INPUT={}
 def clear_input(uid):
     TOPUP_INPUT.discard(uid)
+    DUCKGO_INPUT.discard(uid)
     POLL_RECIPIENT_INPUT.pop(uid,None)
     POLL_RECIPIENT_CONFIRM.pop(uid,None)
     POLL_QUANTITY_INPUT.pop(uid,None)
@@ -773,6 +793,7 @@ async def polling_balance(q):
     await q.answer()
 
 TOPUP_INPUT=set()
+DUCKGO_INPUT=set()
 POLL_RECIPIENT_INPUT={}
 POLL_RECIPIENT_CONFIRM={}
 POLL_QUANTITY_INPUT={}
@@ -798,9 +819,73 @@ def normalize_recipient(method,value):
 @dp.callback_query(F.data=="topup_start")
 async def polling_topup_start(q):
     clear_input(q.from_user.id)
-    TOPUP_INPUT.add(q.from_user.id)
-    await q.message.answer("💳 Введи сумму пополнения в рублях (от 10 до 100 000).")
+    uid=q.from_user.id
+    if duckgo_available(uid):
+        buttons=[[InlineKeyboardButton(text="⚡ СБП №1"+(" (тест)" if DUCKGO_MODE=="test" else ""),callback_data="duckgo_start",style="success")],
+                 [InlineKeyboardButton(text="Заявка администратору",callback_data="manual_topup")],
+                 [InlineKeyboardButton(text="СБП №1 · Мои счета",callback_data="duckgo_list")],
+                 [InlineKeyboardButton(text="Назад",callback_data="home")]]
+        await q.message.answer("💳 Выбери способ пополнения:",reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    else:
+        TOPUP_INPUT.add(uid)
+        await q.message.answer("💳 Введи сумму пополнения в рублях (от 10 до 100 000).")
     await q.answer()
+
+@dp.callback_query(F.data=="manual_topup")
+async def polling_manual_topup(q):
+    clear_input(q.from_user.id)
+    TOPUP_INPUT.add(q.from_user.id)
+    await q.message.answer("💳 Введи сумму пополнения в рублях (от 10 до 100 000). /cancel — отменить.")
+    await q.answer()
+
+@dp.callback_query(F.data=="duckgo_start")
+async def polling_duckgo_start(q):
+    uid=q.from_user.id
+    if not duckgo_available(uid):return await q.answer("СБП №1 пока недоступен.",show_alert=True)
+    clear_input(uid);DUCKGO_INPUT.add(uid)
+    await q.message.answer("⚡ СБП №1"+(" · тестовый режим" if DUCKGO_MODE=="test" else "")+"\nВведи сумму от 10 до 100 000 ₽. /cancel — отменить.")
+    await q.answer()
+
+@dp.callback_query(F.data=="duckgo_list")
+async def polling_duckgo_list(q):
+    uid=q.from_user.id;clear_input(uid)
+    with db() as c:
+        rows=c.execute("SELECT * FROM duckgo_payments WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT 5",(uid,)).fetchall()
+    text="⚡ СБП №1 · Последние счета"
+    buttons=[]
+    for row in rows:
+        item=duckgo_public_payment(row,uid)
+        status={"pending":"Ожидает оплаты","paid":"Оплачен","test_paid":"Тест подтверждён"}[row["status"]]
+        text+=f"\n\n{item['amount']:.2f} ₽ · {status}"+(" · тест" if item["mode"]=="test" else "")+f"\n{item['created_at']}"
+        if item.get("payment_url"):
+            buttons.append([InlineKeyboardButton(text=f"Оплатить {item['amount']:.2f} ₽",url=item["payment_url"]),InlineKeyboardButton(text="Проверить",callback_data="duckgo_check:"+item["id"])])
+    if not rows:text+="\nСчетов пока нет."
+    buttons.append([InlineKeyboardButton(text="Назад",callback_data="topup_start")])
+    await q.message.answer(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons));await q.answer()
+
+@dp.callback_query(F.data.startswith("duckgo_check:"))
+async def polling_duckgo_check(q):
+    oid=q.data.split(":",1)[1]
+    with db() as c:
+        row=c.execute("SELECT * FROM duckgo_payments WHERE id=? AND user_id=?",(oid,q.from_user.id)).fetchone()
+    if not row:return await q.answer("Счёт не найден.",show_alert=True)
+    status={"pending":"Ожидаем подтверждение платежа.","paid":"Оплачено, баланс пополнен.","test_paid":"Тест подтверждён. Баланс не изменён."}[row["status"]]
+    await q.answer(status,show_alert=True)
+
+@dp.message(F.text, lambda m: bool(m.from_user and m.chat.type=="private" and m.from_user.id in DUCKGO_INPUT))
+async def polling_duckgo_amount(m):
+    uid=m.from_user.id
+    if m.text.startswith("/"):return
+    if blocked(uid):
+        clear_input(uid);return await m.answer("Доступ ограничен.")
+    try:payment=create_duckgo_payment(uid,m.text)
+    except DuckgoPaymentError as exc:return await m.answer(str(exc))
+    clear_input(uid)
+    keyboard=InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⚡ Оплатить через СБП №1",url=payment["payment_url"],style="success")],
+        [InlineKeyboardButton(text="Проверить оплату",callback_data="duckgo_check:"+payment["id"])],
+        [InlineKeyboardButton(text="Главное меню",callback_data="home")]])
+    await m.answer(f"⚡ СБП №1\nСумма: {payment['amount']:.2f} ₽\n"+("ТЕСТ: реальный баланс не изменится.\n" if payment["mode"]=="test" else "")+"После подтверждения платёжной системой статус обновится автоматически.",reply_markup=keyboard)
 
 @dp.callback_query(F.data.startswith("topup:"))
 async def topup_decision(q):
@@ -1246,6 +1331,174 @@ def ensure_user_row(c,uid):
 def db_user(uid):
     with db() as c:return c.execute("SELECT username,name FROM users WHERE id=?",(uid,)).fetchone()
 
+class DuckgoPaymentError(ValueError):
+    def __init__(self,message,status=400):
+        super().__init__(message)
+        self.status=status
+
+def duckgo_credentials_ready():
+    return (re.fullmatch(r"[0-9]{1,20}",DUCKGO_MERCHANT_ID or "") is not None
+            and bool(DUCKGO_SECRET_1 and DUCKGO_SECRET_2)
+            and DUCKGO_SECRET_1!=DUCKGO_SECRET_2)
+
+def duckgo_checkout_ready():
+    if not duckgo_credentials_ready() or DUCKGO_MODE not in ("test","live"):
+        return False
+    try:
+        u=urlsplit(DUCKGO_PAYMENT_URL)
+        host=u.hostname or ""
+        return bool(u.scheme=="https" and (host=="pay.fk.money" or host.endswith(".duckgo.io"))
+                    and u.port in (None,443) and not u.username and not u.password and not u.query and not u.fragment
+                    and re.fullmatch(r"[0-9]{1,10}",DUCKGO_SBP_METHOD))
+    except ValueError:return False
+
+def duckgo_available(uid):
+    return bool(DUCKGO_ENABLED and duckgo_checkout_ready() and (DUCKGO_MODE=="live" or isadmin(uid)))
+
+def amount_kopecks(value):
+    # Reject NaN, exponents, sub-kopeck values, bools, and out-of-range amounts.
+    raw=str(value).strip().replace(",",".")
+    if not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,2})?",raw):
+        raise DuckgoPaymentError("Введи сумму от 10 до 100 000 ₽, до двух знаков после запятой.")
+    k=int(Decimal(raw)*100)
+    if not 1000<=k<=10000000:
+        raise DuckgoPaymentError("Сумма пополнения должна быть от 10 до 100 000 ₽.")
+    return k
+
+def kopecks_text(k):
+    return f"{k//100}.{k%100:02d}"
+
+def duckgo_md5(*parts):
+    # Required by the provider SCI protocol; never use this hash to store passwords.
+    return hashlib.md5(":".join(str(x) for x in parts).encode("utf-8")).hexdigest()
+
+def duckgo_link(payment):
+    amount=kopecks_text(payment["amount_kopecks"])
+    oid=payment["id"]
+    merchant=payment["merchant_id"]
+    signature=duckgo_md5(merchant,amount,DUCKGO_SECRET_1,"RUB",oid)
+    return DUCKGO_PAYMENT_URL+"?"+urlencode({"m":merchant,"oa":amount,"currency":"RUB",
+        "o":oid,"s":signature,"i":DUCKGO_SBP_METHOD,"lang":"ru"})
+
+def duckgo_public_payment(row,uid=None):
+    item={k:row[k] for k in ("id","status","mode","created_at","paid_at")}
+    item["amount"]=row["amount_kopecks"]/100
+    if (uid is not None and row["user_id"]==uid and row["status"]=="pending"
+        and duckgo_available(uid) and row["merchant_id"]==DUCKGO_MERCHANT_ID and row["mode"]==DUCKGO_MODE):
+        item["payment_url"]=duckgo_link(row)
+    return item
+
+def create_duckgo_payment(uid,value):
+    if not duckgo_available(uid):
+        raise DuckgoPaymentError("СБП №1 пока недоступен.",503)
+    k=amount_kopecks(value)
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        ensure_user_row(c,uid)
+        if c.execute("SELECT banned FROM users WHERE id=?",(uid,)).fetchone()[0]:
+            raise DuckgoPaymentError("Доступ ограничен.",403)
+        # Reuse a recently created matching invoice on double-click/retry.
+        row=c.execute("""SELECT * FROM duckgo_payments WHERE user_id=? AND merchant_id=? AND amount_kopecks=?
+            AND mode=? AND status='pending' AND created_at>=datetime('now','-15 minutes')
+            ORDER BY created_at DESC LIMIT 1""",(uid,DUCKGO_MERCHANT_ID,k,DUCKGO_MODE)).fetchone()
+        if row is None:
+            oid="sbp1_"+uuid.uuid4().hex
+            c.execute("INSERT INTO duckgo_payments(id,user_id,merchant_id,amount_kopecks,mode) VALUES(?,?,?,?,?)",
+                (oid,uid,DUCKGO_MERCHANT_ID,k,DUCKGO_MODE))
+            row=c.execute("SELECT * FROM duckgo_payments WHERE id=?",(oid,)).fetchone()
+        return duckgo_public_payment(row,uid)
+
+def settle_duckgo_payment(fields):
+    # Do not gate incoming settlement on DUCKGO_ENABLED: outstanding invoices must still settle.
+    if not duckgo_credentials_ready():
+        raise DuckgoPaymentError("Merchant not configured",503)
+    required=("MERCHANT_ID","AMOUNT","MERCHANT_ORDER_ID","SIGN","intid")
+    if any(not isinstance(fields.get(k),str) for k in required):
+        raise DuckgoPaymentError("Invalid notification")
+    merchant,raw,oid,sign,provider_id=(fields[k] for k in required)
+    if (merchant!=DUCKGO_MERCHANT_ID or not re.fullmatch(r"sbp1_[0-9a-f]{32}",oid)
+        or not re.fullmatch(r"[0-9]{1,32}",provider_id)
+        or not re.fullmatch(r"[0-9a-fA-F]{32}",sign)):
+        raise DuckgoPaymentError("Invalid notification",403)
+    expected=duckgo_md5(merchant,raw,DUCKGO_SECRET_2,oid)
+    if not hmac.compare_digest(expected,sign.lower()):
+        raise DuckgoPaymentError("Invalid signature",403)
+    # SCI signs the raw amount; validate separately with exact integer kopecks.
+    if not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,8})?",raw):
+        raise DuckgoPaymentError("Invalid amount")
+    minor=Decimal(raw)*100
+    if minor!=minor.to_integral_value() or not 1000<=minor<=10000000:
+        raise DuckgoPaymentError("Invalid amount")
+    k=int(minor)
+    if fields.get("currency","RUB")!="RUB" or fields.get("CURRENCY","RUB")!="RUB":
+        raise DuckgoPaymentError("Invalid currency")
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row=c.execute("SELECT * FROM duckgo_payments WHERE id=? AND merchant_id=?",(oid,merchant)).fetchone()
+        if row is None:raise DuckgoPaymentError("Unknown invoice",404)
+        if row["amount_kopecks"]!=k:raise DuckgoPaymentError("Amount mismatch",409)
+        if row["status"]!="pending":
+            if row["provider_id"]==provider_id:return None
+            logging.warning("DuckGO duplicate charge requires reconciliation for %s",oid)
+            raise DuckgoPaymentError("Invoice already settled with another transaction",409)
+        if c.execute("SELECT 1 FROM duckgo_payments WHERE merchant_id=? AND provider_id=?",(merchant,provider_id)).fetchone():
+            raise DuckgoPaymentError("Transaction already used",409)
+        if row["mode"] not in ("test","live"):
+            raise DuckgoPaymentError("Invalid invoice mode",409)
+        # Never turn a test invoice into real funds. Also stop live credits while gateway is configured as test.
+        if row["mode"]=="live" and DUCKGO_MODE!="live":
+            raise DuckgoPaymentError("Live settlement paused; retry in live mode",503)
+        user_id=row["user_id"]
+        test=row["mode"]=="test"
+        status="test_paid" if test else "paid"
+        if not test:
+            cur=c.execute("UPDATE users SET balance=ROUND(COALESCE(balance,0)+?,2) WHERE id=?",(k/100,user_id))
+            if cur.rowcount!=1:raise DuckgoPaymentError("Account missing; contact merchant",409)
+            c.execute("INSERT INTO balance_transactions(user_id,amount,type,description) VALUES(?,?,'topup',?)",
+                (user_id,k/100,f"Пополнение {DUCKGO_LABEL} ({oid})"))
+        c.execute("UPDATE duckgo_payments SET status=?,provider_id=?,paid_at=CURRENT_TIMESTAMP WHERE id=?",
+            (status,provider_id,oid))
+    return {"id":oid,"uid":user_id,"amount":k/100,"test":test}
+
+async def api_duckgo_create(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
+    try:
+        body=await req.json()
+        return web.json_response({"ok":True,**create_duckgo_payment(uid,body.get("amount"))})
+    except DuckgoPaymentError as exc:return web.json_response({"message":str(exc)},status=exc.status)
+
+async def api_duckgo_webhook(req):
+    if req.content_length is not None and req.content_length>16384:
+        return web.Response(text="Request too large",status=413)
+    if req.content_type not in ("application/x-www-form-urlencoded","multipart/form-data"):
+        return web.Response(text="Expected form data",status=415)
+    try:
+        data=await req.post()
+        if any(len(data.getall(key))!=1 for key in data):
+            raise DuckgoPaymentError("Duplicate fields")
+        result=settle_duckgo_payment(data)
+    except DuckgoPaymentError as exc:return web.Response(text=str(exc),status=exc.status)
+    except (ValueError,TypeError):return web.Response(text="Invalid notification",status=400)
+    # SQLite transaction committed before acknowledging. Notifications cannot delay the webhook.
+    if result is not None:
+        asyncio.create_task(notify_duckgo_payment(result))
+    return web.Response(text="YES",content_type="text/plain")
+
+async def notify_duckgo_payment(result):
+    oid=result["id"];amount=result["amount"];uid=result["uid"]
+    buyer_text=(f"🧪 Тестовый платёж {DUCKGO_LABEL} на {amount:.2f} ₽ подтверждён. Реальный баланс не изменён."
+        if result["test"] else f"✅ Баланс пополнен через {DUCKGO_LABEL} на {amount:.2f} ₽.")
+    admin_text=f"{buyer_text}\nПользователь: {uid}\nСчёт: {oid}"
+    targets={uid:buyer_text}
+    if ADMIN:targets[ADMIN]=admin_text
+    for target,msg in targets.items():
+        try:await bot.send_message(target,msg)
+        except Exception:logging.warning("DuckGO payment notification failed for %s",oid)
+
+async def api_duckgo_health(req):
+    return web.Response(text="DuckGO notification endpoint (POST)",content_type="text/plain")
+
 async def api_account(req):
     uid=verified_user(req)
     if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
@@ -1255,7 +1508,9 @@ async def api_account(req):
         orders=[dict(x) for x in c.execute("SELECT id,status,total,created_at,email,delivery_method,recipient_username FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 30",(uid,)).fetchall()]
         tx=[dict(x) for x in c.execute("SELECT id,amount,type,description,created_at FROM balance_transactions WHERE user_id=? ORDER BY id DESC LIMIT 50",(uid,)).fetchall()]
         topups=[dict(x) for x in c.execute("SELECT id,amount,status,created_at FROM topup_requests WHERE user_id=? ORDER BY id DESC LIMIT 20",(uid,)).fetchall()]
-    return web.json_response({"balance":float(user["balance"] or 0),"orders":orders,"transactions":tx,"topups":topups})
+        duckgo=[duckgo_public_payment(x,uid) for x in c.execute("SELECT * FROM duckgo_payments WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT 20",(uid,))]
+    return web.json_response({"balance":float(user["balance"] or 0),"orders":orders,"transactions":tx,"topups":topups,
+        "duckgo_available":duckgo_available(uid),"duckgo_mode":DUCKGO_MODE if duckgo_available(uid) else None,"duckgo_payments":duckgo})
 
 async def api_create_topup(req):
     uid=verified_user(req)
@@ -1390,6 +1645,9 @@ async def api_admin_reset_stats(req):
             c.execute("BEGIN IMMEDIATE")
             if c.execute("SELECT 1 FROM broadcasts WHERE status IN ('queued','sending') LIMIT 1").fetchone():
                 return web.json_response({"message":"Дождись завершения текущей рассылки перед сбросом."},status=409)
+            if c.execute("SELECT 1 FROM duckgo_payments WHERE mode='live' AND status='pending' LIMIT 1").fetchone():
+                return web.json_response({"message":"Есть незавершённые счета СБП №1. Сначала сверить их с платёжной системой."},status=409)
+            # Do not delete the payment audit log: delayed callbacks must never recreate old credits.
             # Remove dependent/user activity data first; keep the product/catalog tables and files untouched.
             for table in ("ticket_messages","broadcast_logs","order_reviews","order_items","balance_transactions","topup_requests","referral_rewards","orders","cart_items","polling_cart","favorites","tickets","broadcasts"):
                 c.execute(f"DELETE FROM {table}")
@@ -1532,7 +1790,8 @@ async def api_admin_topups(req):
     if not isadmin(uid):return web.json_response({"message":"Недостаточно прав."},status=403)
     with db() as c:
         rows=[dict(x) for x in c.execute("SELECT t.*,u.username,u.name FROM topup_requests t LEFT JOIN users u ON u.id=t.user_id WHERE t.status='pending' ORDER BY t.id").fetchall()]
-    return web.json_response({"requests":rows})
+        duckgo=[dict(x) for x in c.execute("SELECT id,user_id,amount_kopecks,mode,status,provider_id,created_at,paid_at FROM duckgo_payments ORDER BY created_at DESC,id DESC LIMIT 100")]
+    return web.json_response({"requests":rows,"duckgo_payments":duckgo})
 
 async def api_admin_topup_action(req):
     uid=verified_user(req)
@@ -1926,6 +2185,9 @@ def create_app():
     app.router.add_post("/api/admin/broadcast",api_admin_broadcast)
     app.router.add_get("/api/admin/broadcasts",api_admin_broadcasts)
     app.router.add_post("/api/topups",api_create_topup)
+    app.router.add_post("/api/payments/duckgo/create",api_duckgo_create)
+    app.router.add_get("/api/payments/duckgo",api_duckgo_health)
+    app.router.add_post("/api/payments/duckgo",api_duckgo_webhook)
     app.router.add_get("/api/cart",api_cart)
     app.router.add_post("/api/cart",api_cart)
     app.router.add_post("/api/checkout",api_checkout)

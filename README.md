@@ -41,7 +41,7 @@ The initial Brawl Stars and OpenAI catalogs are seeded automatically. Their cate
 
 ## Prototype limitations
 - USD/RUB is refreshed automatically from the Central Bank of Russia XML feed on startup and every 6 hours. If CBR is unavailable, the last saved rate remains in use. The Mini App admin page displays the rate source and synchronization time. `/setrate` can set a temporary manual rate until the next successful CBR refresh.
-- No external payment provider is connected: checkout uses the internal wallet balance and manual top-up approval.
+- Checkout uses the internal wallet balance. Manual top-up approval remains available; DuckGO SCI is optional, disabled by default, and must be configured and tested before live use.
 - Referral reward defaults to 50 RUB and can be changed or disabled (0 RUB) in Mini App admin → Statistics.
 - Broadcasts include every registered Telegram user; users who blocked the bot are counted as delivery failures. Queued/in-progress broadcasts resume after a process restart.
 - Mini App and polling bot read/write the same SQLite database. Admins can create products in the Mini App; products become visible in the polling catalog immediately.
@@ -135,3 +135,60 @@ Polling administration also supports:
 
 Use `~` for fields to leave unchanged, or `-` to clear the product description.
 Use `/list` to find IDs. Product titles can include emoji.
+
+## СБП №1 — DuckGO (SCI)
+
+Optional automatic RUB wallet top-ups in the polling bot and Mini App.
+The integration is implemented using the published [FreeKassa SCI specification](https://docs.freekassa.net/) and [DuckGO Telegram FAQ](https://duckgo.io/faq/61).
+The DuckGO activation form uses the same two-secret/notification-URL pattern,
+but the operator must confirm the currently accepted checkout URL, method ID
+and SCI compatibility in their DuckGO merchant account/support before live use.
+SCI method 42 preselects SBP; the payment page may allow changing the method.
+
+### Bothost configuration and activation
+1. Deploy the new code from Git, preserving the database directory.
+2. In Bothost environment variables set:
+   - `DUCKGO_ENABLED=1`
+   - `DUCKGO_MODE=test` (only ADMIN_ID sees the method; test callbacks do not credit balance)
+   - `DUCKGO_MERCHANT_ID` — merchant/store ID
+   - `DUCKGO_SECRET_1` — secret word 1
+   - `DUCKGO_SECRET_2` — secret word 2 (distinct from the first)
+   - `DUCKGO_PAYMENT_URL` — confirmed public HTTPS SCI form URL (default from published docs: `https://pay.fk.money/`)
+   - `DUCKGO_SBP_METHOD` — confirmed SBP method ID (default `42`)
+3. Restart the bot. In the DuckGO activation form use the actual public
+   Bothost Mini App base URL plus `/api/payments/duckgo` as Notification URL,
+   method **POST**. Set Success and Failure URLs to
+   `https://t.me/MEPTB_SHOP_APP`, method **GET**.
+4. Save/verify and enable provider test mode/payment confirmation. Perform
+   an administrator-only test invoice; confirm it is marked test-paid and the
+   real balance stays unchanged. Test credentials or signatures should never
+   be published. GET at the notification endpoint is only a reachability check,
+   not a payment confirmation; the POST endpoint accepts only valid known
+   signed invoices.
+5. Confirm the provider's actual onboarding and settlement requirements and
+   any Telegram permission required for this use. Switch **both** the merchant
+   and Bothost to live mode (`DUCKGO_MODE=live`) only when authorized and tested.
+   Real payments are not enabled by merely deploying this code.
+
+### Settlement and operations
+- The server creates a unique stored invoice before generating its SCI link;
+  prices/amounts are represented in integer kopecks, and recent duplicate
+  create requests reuse the same pending invoice.
+- Signed POST callbacks are checked against the second secret, merchant ID,
+  original invoice and exact amount. Settlement and balance history are
+  written together in one SQLite transaction. Valid duplicate callbacks return
+  `YES` without any new credit; invalid/unknown callbacks never credit funds.
+- The admin and buyer receive best-effort confirmation in Telegram; the payment
+  ledger and balance history are authoritative. Refresh the profile or use
+  the bot's Check payment button. Pending invoices are not manually approved
+  using the old top-up request buttons.
+- Test invoices remain non-crediting even after a restart. Disable new
+  invoices with `DUCKGO_ENABLED=0`; outstanding live invoices can still settle
+  if valid and live mode/credentials remain configured. Do not rotate credentials
+  or switch the provider into test mode while there are open live invoices.
+- The payment audit ledger survives statistics reset to prevent replay.
+  Reset is refused while pending live invoices exist; reconcile open invoices
+  with the provider before resetting. Reconcile unmatched or duplicate provider
+  transactions manually; no automatic withdrawal or refund is implemented.
+- Public Telegram rules require Stars for digital goods sold within Telegram;
+  verify the project's permission before enabling real external payments.
