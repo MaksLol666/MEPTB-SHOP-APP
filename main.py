@@ -18,7 +18,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261226-2"
+APP_VERSION="20261226-3"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -575,7 +575,7 @@ async def notify_order(uid,oid,total,lines,recipient,delivery_method="email"):
         name=html.escape(user["name"] or "Покупатель")
         username=html.escape("@"+user["username"] if user["username"] else "не указан")
         details="\n".join(f"• {html.escape(p['title'])} × {qty} — {line:.2f} ₽" for p,qty,unit,line in lines)
-        await bot.send_message(ADMIN,f"🛒 <b>НОВЫЙ ЗАКАЗ #{oid}</b>\n\nПокупатель: {name}\n{html.escape(delivery_label(delivery_method,"").strip())} <code>{html.escape(recipient)}</code>\nUsername покупателя: {username}\nTelegram ID: <code>{uid}</code>\n\n{details}\n\n<b>Итого: {total:.2f} ₽</b>\nОплата с баланса. Статус: Новый",parse_mode="HTML")
+        await bot.send_message(ADMIN,f"🛒 <b>НОВЫЙ ЗАКАЗ #{oid}</b>\n\nПокупатель: {name}\n{html.escape(delivery_label(delivery_method,'').strip())} <code>{html.escape(recipient)}</code>\nUsername покупателя: {username}\nTelegram ID: <code>{uid}</code>\n\n{details}\n\n<b>Итого: {total:.2f} ₽</b>\nОплата с баланса. Статус: Новый",parse_mode="HTML")
     except Exception:logging.exception("Order notification failed")
 
 @dp.callback_query(F.data=="pollcheckout")
