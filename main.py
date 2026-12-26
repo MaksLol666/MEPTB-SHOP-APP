@@ -18,7 +18,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261225-1"
+APP_VERSION="20261226-1"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -30,6 +30,12 @@ ASSET_DIR=DATA_DIR/'store_assets'
 MAX_IMAGE_SIZE=15*1024*1024
 MAX_IMAGE_OUTPUT=5*1024*1024
 IMAGE_MAX_SIDE=1800
+MAX_ORDER_QUANTITY=100000
+MAX_CART_PRODUCTS=50
+
+class CartChangedError(ValueError):
+    """The displayed order no longer matches the current server cart."""
+
 bot=Bot(TOKEN or '123456:placeholder-for-tests')
 dp=Dispatcher()
 
@@ -83,6 +89,68 @@ def money(value):
 def commission_rub(fee,rate):
     return money(Decimal(str(fee))*Decimal(str(rate)))
 
+def strict_int(value, label):
+    if type(value) is int:return value
+    if isinstance(value,str) and re.fullmatch(r"-?\d+",value.strip()):
+        try:return int(value.strip())
+        except ValueError:pass
+    raise ValueError(f"{label}: нужно целое число.")
+
+def product_policy(body, existing=None):
+    minimum=strict_int(body.get("min_quantity",existing["min_quantity"] if existing else 1),"Минимум")
+    maximum=strict_int(body.get("max_quantity",existing["max_quantity"] if existing else 99),"Максимум")
+    commission=body.get("commission_enabled",existing["commission_enabled"] if existing else True)
+    if type(commission) not in (int,bool) or commission not in (0,1):
+        raise ValueError("Комиссия: выбери включена или выключена.")
+    if not 1<=minimum<=MAX_ORDER_QUANTITY:
+        raise ValueError(f"Минимум должен быть от 1 до {MAX_ORDER_QUANTITY}.")
+    if maximum!=0 and not minimum<=maximum<=MAX_ORDER_QUANTITY:
+        raise ValueError(f"Максимум должен быть не меньше минимума и не больше {MAX_ORDER_QUANTITY}; 0 — без ограничения.")
+    return minimum,maximum,int(commission)
+
+def quantity_limit(p):
+    configured=p["max_quantity"] or MAX_ORDER_QUANTITY
+    return min(MAX_ORDER_QUANTITY,configured,p["stock"] if p["stock"]>0 else MAX_ORDER_QUANTITY)
+
+def validate_quantity(p,qty):
+    if qty<p["min_quantity"]:
+        raise ValueError(f"«{p['title']}»: минимум {p['min_quantity']} шт.")
+    if p["max_quantity"] and qty>p["max_quantity"]:
+        raise ValueError(f"«{p['title']}»: максимум {p['max_quantity']} шт.")
+    if qty>MAX_ORDER_QUANTITY:
+        raise ValueError(f"Максимум {MAX_ORDER_QUANTITY} единиц одного товара.")
+    if p["stock"]!=0 and (p["stock"]<qty or p["stock"]<0):
+        raise ValueError(f"Недостаточно остатка товара: {p['title']}.")
+
+def cart_quantities(items):
+    if not isinstance(items,list) or len(items)>MAX_CART_PRODUCTS:
+        raise ValueError("Некорректная корзина.")
+    amounts={}
+    for item in items:
+        if not isinstance(item,dict):raise ValueError("Некорректная корзина.")
+        pid=strict_int(item.get("product_id",0),"Товар")
+        qty=strict_int(item.get("quantity",0),"Количество")
+        if pid<=0 or pid>2**63-1 or not 1<=qty<=MAX_ORDER_QUANTITY:
+            raise ValueError("Проверь количество товаров.")
+        amounts[pid]=amounts.get(pid,0)+qty
+        if amounts[pid]>MAX_ORDER_QUANTITY:
+            raise ValueError(f"Максимум {MAX_ORDER_QUANTITY} единиц одного товара.")
+    return amounts
+
+def current_commission(c):
+    settings={x["key"]:x["value"] for x in c.execute("SELECT key,value FROM settings WHERE key IN ('fee','rate')")}
+    return commission_rub(settings.get("fee","0.90"),settings.get("rate","0"))
+
+def unit_price(p,global_fee):
+    fee=global_fee if p["commission_enabled"] else 0
+    return money(Decimal(str(p["price"]))+Decimal(str(fee)))
+
+def line_price(p,qty,global_fee):
+    return money(Decimal(str(unit_price(p,global_fee)))*qty)
+
+def priced_product(p,global_fee):
+    return dict(p,commission_rub=global_fee if p["commission_enabled"] else 0,unit_price=unit_price(p,global_fee))
+
 def utc_sql(dt):
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -90,7 +158,7 @@ def archive_unavailable_products(c):
     c.execute("UPDATE products SET active=0 WHERE active=1 AND (expires_at IS NOT NULL AND expires_at<=CURRENT_TIMESTAMP)")
 
 def product_available_clause():
-    return "(start_at IS NULL OR start_at<=CURRENT_TIMESTAMP) AND (expires_at IS NULL OR expires_at>CURRENT_TIMESTAMP) AND stock!=-1"
+    return "(start_at IS NULL OR start_at<=CURRENT_TIMESTAMP) AND (expires_at IS NULL OR expires_at>CURRENT_TIMESTAMP) AND (stock=0 OR stock>=min_quantity)"
 
 async def product_expiry_worker():
     while True:
@@ -112,7 +180,7 @@ def init():
         CREATE TABLE IF NOT EXISTS balance_transactions(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,amount REAL NOT NULL,type TEXT NOT NULL,description TEXT NOT NULL,order_id INTEGER,created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS topup_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,amount REAL NOT NULL,status TEXT NOT NULL DEFAULT 'pending',created_at TEXT DEFAULT CURRENT_TIMESTAMP,processed_at TEXT DEFAULT NULL,FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS polling_cart(user_id INTEGER NOT NULL,product_id INTEGER NOT NULL,quantity INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(user_id,product_id),FOREIGN KEY(user_id) REFERENCES users(id),FOREIGN KEY(product_id) REFERENCES products(id));
-        CREATE TABLE IF NOT EXISTS cart_items(user_id INTEGER NOT NULL,product_id INTEGER NOT NULL,quantity INTEGER NOT NULL DEFAULT 1 CHECK(quantity BETWEEN 1 AND 99),updated_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,product_id),FOREIGN KEY(user_id) REFERENCES users(id));
+        CREATE TABLE IF NOT EXISTS cart_items(user_id INTEGER NOT NULL,product_id INTEGER NOT NULL,quantity INTEGER NOT NULL DEFAULT 1 CHECK(quantity BETWEEN 1 AND 100000),updated_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,product_id),FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS favorites(user_id INTEGER NOT NULL,product_id INTEGER NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,product_id));
         CREATE TABLE IF NOT EXISTS referral_rewards(id INTEGER PRIMARY KEY AUTOINCREMENT,referrer_id INTEGER NOT NULL,invited_user_id INTEGER NOT NULL,order_id INTEGER NOT NULL UNIQUE,amount REAL NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(invited_user_id));
         CREATE TABLE IF NOT EXISTS broadcasts(id INTEGER PRIMARY KEY AUTOINCREMENT,admin_id INTEGER NOT NULL,message TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'queued',total INTEGER NOT NULL DEFAULT 0,sent INTEGER NOT NULL DEFAULT 0,failed INTEGER NOT NULL DEFAULT 0,created_at TEXT DEFAULT CURRENT_TIMESTAMP,finished_at TEXT,photo_url TEXT DEFAULT '',button_text TEXT DEFAULT '',button_url TEXT DEFAULT '');
@@ -120,11 +188,19 @@ def init():
 
         CREATE TABLE IF NOT EXISTS catalogs(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT UNIQUE,emoji TEXT);
         CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY AUTOINCREMENT,catalog_id INTEGER,title TEXT,emoji TEXT,FOREIGN KEY(catalog_id) REFERENCES catalogs(id) ON DELETE CASCADE);
-        CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY AUTOINCREMENT,category_id INTEGER,title TEXT,description TEXT,price REAL,stock INTEGER DEFAULT 0,image_url TEXT DEFAULT '',active INTEGER DEFAULT 1,start_at TEXT DEFAULT NULL,duration_seconds INTEGER DEFAULT 0,expires_at TEXT DEFAULT NULL,FOREIGN KEY(category_id) REFERENCES categories(id) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY AUTOINCREMENT,category_id INTEGER,title TEXT,description TEXT,price REAL,stock INTEGER DEFAULT 0,image_url TEXT DEFAULT '',active INTEGER DEFAULT 1,start_at TEXT DEFAULT NULL,duration_seconds INTEGER DEFAULT 0,expires_at TEXT DEFAULT NULL,min_quantity INTEGER NOT NULL DEFAULT 1,max_quantity INTEGER NOT NULL DEFAULT 99,commission_enabled INTEGER NOT NULL DEFAULT 1,FOREIGN KEY(category_id) REFERENCES categories(id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS tickets(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,status TEXT DEFAULT 'open');
         CREATE TABLE IF NOT EXISTS ticket_messages(id INTEGER PRIMARY KEY AUTOINCREMENT,ticket_id INTEGER NOT NULL,admin_message_id INTEGER NOT NULL,user_message_id INTEGER NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(admin_message_id));
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);
         """)
+        # Restart-safe migration, preserving existing carts and product IDs.
+        c.execute("BEGIN IMMEDIATE")
+        cart_sql=c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='cart_items'").fetchone()[0]
+        if "100000" not in cart_sql:
+            c.execute("CREATE TABLE cart_items_v3(user_id INTEGER NOT NULL,product_id INTEGER NOT NULL,quantity INTEGER NOT NULL DEFAULT 1 CHECK(quantity BETWEEN 1 AND 100000),updated_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,product_id),FOREIGN KEY(user_id) REFERENCES users(id))")
+            c.execute("INSERT INTO cart_items_v3(user_id,product_id,quantity,updated_at) SELECT user_id,product_id,quantity,updated_at FROM cart_items")
+            c.execute("DROP TABLE cart_items")
+            c.execute("ALTER TABLE cart_items_v3 RENAME TO cart_items")
         review_cols={row[1] for row in c.execute("PRAGMA table_info(order_reviews)").fetchall()}
         if "publication_state" not in review_cols:
             c.execute("ALTER TABLE order_reviews ADD COLUMN publication_state TEXT NOT NULL DEFAULT 'published'")
@@ -144,7 +220,7 @@ def init():
         c.execute("INSERT OR IGNORE INTO settings VALUES('store_logo','')")
         c.execute("INSERT OR IGNORE INTO settings VALUES('store_banner','')")
         product_cols={row[1] for row in c.execute("PRAGMA table_info(products)").fetchall()}
-        for col,definition in (("start_at","TEXT DEFAULT NULL"),("duration_seconds","INTEGER DEFAULT 0"),("expires_at","TEXT DEFAULT NULL")):
+        for col,definition in (("start_at","TEXT DEFAULT NULL"),("duration_seconds","INTEGER DEFAULT 0"),("expires_at","TEXT DEFAULT NULL"),("min_quantity","INTEGER NOT NULL DEFAULT 1"),("max_quantity","INTEGER NOT NULL DEFAULT 99"),("commission_enabled","INTEGER NOT NULL DEFAULT 1")):
             if col not in product_cols:c.execute(f"ALTER TABLE products ADD COLUMN {col} {definition}")
         user_cols={row[1] for row in c.execute("PRAGMA table_info(users)").fetchall()}
         if "balance" not in user_cols:
@@ -159,7 +235,7 @@ def init():
                 c.execute(f"ALTER TABLE {table} ADD COLUMN image_url TEXT DEFAULT ''")
         if not c.execute("SELECT 1 FROM settings WHERE key='shared_cart_migration_v2'").fetchone():
             if not had_shared_cart:
-                c.execute("INSERT OR IGNORE INTO cart_items(user_id,product_id,quantity) SELECT user_id,product_id,MIN(99,MAX(1,quantity)) FROM polling_cart")
+                c.execute("INSERT OR IGNORE INTO cart_items(user_id,product_id,quantity) SELECT user_id,product_id,MIN(100000,MAX(1,quantity)) FROM polling_cart")
             c.execute("DELETE FROM polling_cart")
             c.execute("INSERT INTO settings(key,value) VALUES('shared_cart_migration_v2','1')")
         if not c.execute("SELECT value FROM settings WHERE key='rename_brawl_catalog_v1'").fetchone():
@@ -181,13 +257,19 @@ def blocked(uid):
         return bool(r and r[0])
 
 
+INDEPENDENT_PREMIUM_EMOJI_IDS={
+    "✈️":"5330237710655306682","✈":"5330237710655306682",
+    "🌟":"5848259999763011021","🔔":"5789440723292000849",
+}
 PREMIUM_BUTTON_EMOJI_IDS={
  "✨":"5282843764451195532","🛍":"5193065010795911968","🛒":"5400090058030075645","📦":"5381975814415866082","💳":"5231449120635370684","🎁":"5260399854500191689","🎧":"5444965061749644170","⚙️":"5341715473882955310","⭐":"5337080053119336309",
  "🎮":"5384283105207001296","🤖":"5310259124817134249"
 }
 PREMIUM_TEXT_EMOJI_IDS={"💎":"5294356901029486188","💳":"5213473832098084979","✉️":"5913236481220022288","ℹ️":"5334544901428229844","🛍️":"5193065010795911968","🛍":"5193065010795911968","⬅️":"5219861831446705632","🖤":"5289738763214297483","🗣️":"5787190061644647815","⭐":"5438496463044752972"}
+PREMIUM_BUTTON_EMOJI_IDS.update(INDEPENDENT_PREMIUM_EMOJI_IDS)
+PREMIUM_TEXT_EMOJI_IDS.update(INDEPENDENT_PREMIUM_EMOJI_IDS)
 def catalog_emoji_id(emoji):
-    return PREMIUM_BUTTON_EMOJI_IDS.get(str(emoji or "").strip())
+    return PREMIUM_BUTTON_EMOJI_IDS.get(str(emoji or "").strip()) or standard_emoji_id(emoji)
 def standard_emoji_id(emoji):
     value=str(emoji or "").strip()
     return PREMIUM_TEXT_EMOJI_IDS.get(value) or PREMIUM_BUTTON_EMOJI_IDS.get(value)
@@ -277,6 +359,7 @@ async def category(q):
         r=c.execute("SELECT * FROM categories WHERE id=?",(i,)).fetchone()
         archive_unavailable_products(c)
         rows=c.execute("SELECT * FROM products WHERE category_id=? AND active=1 AND "+product_available_clause()+" ORDER BY id",(i,)).fetchall()
+        commission=current_commission(c)
     if not r:return await q.answer("Не найдено",show_alert=True)
     page_size=12
     page=min(page,max(0,(len(rows)-1)//page_size))
@@ -284,7 +367,7 @@ async def category(q):
     buttons=[]
     for p in rows[page*page_size:(page+1)*page_size]:
         stock="∞" if p["stock"]==0 else str(p["stock"])
-        text+=f"\n<b>{premium_text(html.escape(p['title'][:100]))}</b> · {p['price']:.2f} ₽ · Остаток: {stock}"
+        text+=f"\n<b>{premium_text(html.escape(p['title'][:100]))}</b> · {unit_price(p,commission):.2f} ₽/шт · от {p['min_quantity']} шт · Остаток: {stock}"
         buttons.append([InlineKeyboardButton(text=p["title"][:90],callback_data=f"product:{p['id']}",icon_custom_emoji_id="5334544901428229844")])
     if not rows:text+="\nПока товаров нет."
     nav=[]
@@ -305,10 +388,13 @@ async def product(q):
         rate=float(c.execute("SELECT value FROM settings WHERE key='rate'").fetchone()[0])
     if not p:
         return await q.answer("Товар недоступен",show_alert=True)
-    total=money(Decimal(str(p["price"]))+Decimal(str(commission_rub(fee,rate))))
+    commission=commission_rub(fee,rate) if p["commission_enabled"] else 0
+    total=unit_price(p,commission)
     stock="∞" if p["stock"]==0 else str(p["stock"])
-    text=f"🛒 <b>{premium_text(html.escape(str(p['title'] or '')))}</b>\n{premium_text(html.escape(str(p['description'] or '')))}\n\nТовар: {p['price']:.2f} ₽\nКомиссия: {fee:.2f} USD ({commission_rub(fee,rate):.2f} ₽)\n<b>Итого: {total:.2f} ₽</b>\nНаличие: {stock}"
-    b=[[InlineKeyboardButton(text="🛒 Добавить в корзину",callback_data=f"polladd:{p['id']}"),InlineKeyboardButton(text="⭐ В избранное",callback_data=f"favadd:{p['id']}")],[InlineKeyboardButton(text="🛒 Открыть корзину",callback_data="pollcart")],[InlineKeyboardButton(text="⬅️ Назад",callback_data=f"category:{p['category_id']}")]]
+    maximum=quantity_limit(p)
+    fee_text=f"{fee:.2f} USD ({commission:.2f} ₽)" if p["commission_enabled"] else "Без комиссии"
+    text=f"🛒 <b>{premium_text(html.escape(str(p['title'] or '')))}</b>\n{premium_text(html.escape(str(p['description'] or '')))}\n\nЦена за 1 шт: {p['price']:.2f} ₽\nКомиссия за 1 шт: {fee_text}\n<b>Итого за 1 шт: {total:.2f} ₽</b>\nМинимум: {p['min_quantity']} шт · Максимум: {maximum} шт\nНаличие: {stock}"
+    b=[[InlineKeyboardButton(text="🛒 В корзину",callback_data=f"polladd:{p['id']}"),InlineKeyboardButton(text="🔢 Выбрать количество",callback_data=f"pollqty:{p['id']}")],[InlineKeyboardButton(text="⭐ В избранное",callback_data=f"favadd:{p['id']}")],[InlineKeyboardButton(text="🛒 Открыть корзину",callback_data="pollcart")],[InlineKeyboardButton(text="⬅️ Назад",callback_data=f"category:{p['category_id']}")]]
     await q.message.edit_text(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=b),parse_mode="HTML")
     await q.answer()
 
@@ -327,79 +413,136 @@ async def support(q):
             logging.exception("Could not notify admin about support ticket")
     await q.answer()
 
-def add_polling_cart(uid,pid):
+def update_polling_cart(uid,pid,quantity=None,delta=1):
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
+        ensure_user_row(c,uid)
         archive_unavailable_products(c)
-        p=c.execute("SELECT id,stock FROM products WHERE id=? AND active=1 AND "+product_available_clause(),(pid,)).fetchone()
-        if not p:raise ValueError("Товар недоступен.")
+        p=c.execute("SELECT * FROM products WHERE id=? AND active=1 AND "+product_available_clause(),(pid,)).fetchone()
         row=c.execute("SELECT quantity FROM cart_items WHERE user_id=? AND product_id=?",(uid,pid)).fetchone()
-        if row is None and c.execute("SELECT COUNT(*) FROM cart_items WHERE user_id=?",(uid,)).fetchone()[0]>=50:
+        if quantity==0:
+            c.execute("DELETE FROM cart_items WHERE user_id=? AND product_id=?",(uid,pid))
+            return 0
+        if not p:raise ValueError("Товар недоступен.")
+        if row is None and c.execute("SELECT COUNT(*) FROM cart_items WHERE user_id=?",(uid,)).fetchone()[0]>=MAX_CART_PRODUCTS:
             raise ValueError("Максимум 50 разных товаров в корзине.")
-        qty=(row["quantity"] if row else 0)+1
-        if qty>99:raise ValueError("Максимум 99 единиц одного товара.")
-        if p["stock"]!=0 and qty>p["stock"]:raise ValueError("Больше нет в наличии.")
-        c.execute("INSERT INTO cart_items(user_id,product_id,quantity,updated_at) VALUES(?,?,1,CURRENT_TIMESTAMP) ON CONFLICT(user_id,product_id) DO UPDATE SET quantity=quantity+1,updated_at=CURRENT_TIMESTAMP",(uid,pid))
+        if quantity is None:
+            if row is None and delta<0:return 0
+            qty=row["quantity"]+delta if row else p["min_quantity"]
+            if delta<0 and qty<p["min_quantity"]:
+                if p["min_quantity"]>1:raise ValueError(f"Минимум {p['min_quantity']} шт. Для удаления нажми ✕.")
+                c.execute("DELETE FROM cart_items WHERE user_id=? AND product_id=?",(uid,pid))
+                return 0
+        else:qty=strict_int(quantity,"Количество")
+        validate_quantity(p,qty)
+        c.execute("INSERT INTO cart_items(user_id,product_id,quantity,updated_at) VALUES(?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(user_id,product_id) DO UPDATE SET quantity=excluded.quantity,updated_at=CURRENT_TIMESTAMP",(uid,pid,qty))
+        return qty
+
+def add_polling_cart(uid,pid):
+    return update_polling_cart(uid,pid)
 
 @dp.callback_query(F.data.startswith("polladd:"))
 async def polling_add_cart(q):
     try:
         pid=int(q.data.split(":")[1]);touch(q.from_user)
-        add_polling_cart(q.from_user.id,pid)
+        qty=add_polling_cart(q.from_user.id,pid)
     except ValueError as exc:
         return await q.answer(str(exc),show_alert=True)
-    await q.answer("Добавлено в корзину.")
+    await q.answer(f"В корзине: {qty} шт.")
 
-@dp.callback_query(F.data=="pollcart")
-async def polling_cart_view(q):
+def polling_cart_content(uid,page=0):
     with db() as c:
         archive_unavailable_products(c)
-        c.execute("DELETE FROM cart_items WHERE user_id=? AND product_id NOT IN (SELECT id FROM products WHERE active=1 AND "+product_available_clause()+")",(q.from_user.id,))
-        rows=c.execute("SELECT p.id,p.title,p.price,p.stock,pc.quantity FROM cart_items pc JOIN products p ON p.id=pc.product_id WHERE pc.user_id=? AND p.active=1 AND "+product_available_clause()+" ORDER BY p.id",(q.from_user.id,)).fetchall()
-        st={x["key"]:x["value"] for x in c.execute("SELECT key,value FROM settings WHERE key IN ('fee','rate')").fetchall()}
-    fee=commission_rub(st.get("fee","0.90"),st.get("rate","0"))
-    total=sum(money(Decimal(str(x["price"]))+Decimal(str(fee)))*x["quantity"] for x in rows)
+        c.execute("DELETE FROM cart_items WHERE user_id=? AND product_id NOT IN (SELECT id FROM products WHERE active=1 AND "+product_available_clause()+")",(uid,))
+        rows=c.execute("SELECT p.*,pc.quantity FROM cart_items pc JOIN products p ON p.id=pc.product_id WHERE pc.user_id=? AND p.active=1 AND "+product_available_clause()+" ORDER BY p.id",(uid,)).fetchall()
+        fee=current_commission(c)
+    total=money(sum(Decimal(str(line_price(p,p["quantity"],fee))) for p in rows))
+    invalid=False
+    for p in rows:
+        try:validate_quantity(p,p["quantity"])
+        except ValueError:invalid=True
+    size=8;page=min(max(0,page),max(0,(len(rows)-1)//size))
     text="🛒 <b>Твоя корзина</b>\n"
     buttons=[]
-    for x in rows:
-        text+=f"\n<b>{html.escape(x['title'])}</b> × {x['quantity']} — {(float(x['price'])+fee)*x['quantity']:.2f} ₽"
-        buttons.append([InlineKeyboardButton(text=f"➖ {x['title']}",callback_data=f"pollminus:{x['id']}"),InlineKeyboardButton(text="➕",callback_data=f"polladd:{x['id']}")])
+    for p in rows[page*size:(page+1)*size]:
+        valid=True
+        try:validate_quantity(p,p["quantity"])
+        except ValueError:valid=False
+        text+=f"\n<b>{html.escape(p['title'])}</b> × {p['quantity']} — {line_price(p,p['quantity'],fee):.2f} ₽"
+        if not valid:text+=f"\n⚠️ Выбери от {p['min_quantity']} до {quantity_limit(p)} шт."
+        if not p["commission_enabled"]:text+=" · без комиссии"
+        buttons.append([InlineKeyboardButton(text=f"− {p['title'][:18]}",callback_data=f"pollminus:{p['id']}:{page}"),InlineKeyboardButton(text=f"{p['quantity']} шт",callback_data=f"pollqty:{p['id']}"),InlineKeyboardButton(text="+",callback_data=f"pollplus:{p['id']}:{page}"),InlineKeyboardButton(text="✕",callback_data=f"pollremove:{p['id']}:{page}")])
+    nav=[]
+    if page:nav.append(InlineKeyboardButton(text="←",callback_data=f"pollcart:{page-1}"))
+    if (page+1)*size<len(rows):nav.append(InlineKeyboardButton(text="→",callback_data=f"pollcart:{page+1}"))
+    if nav:buttons.append(nav)
     text+=(f"\n\n<b>Итого: {total:.2f} ₽</b>" if rows else "\nКорзина пока пуста.")
-    if rows:buttons.append([InlineKeyboardButton(text="✅ Оформить заказ",callback_data="pollcheckout")])
+    if invalid:text+="\n⚠️ Измени количество отмеченных товаров перед оплатой."
+    if rows and not invalid:buttons.append([InlineKeyboardButton(text="✅ Оформить заказ",callback_data="pollcheckout")])
     buttons += [[InlineKeyboardButton(text="🛍 Каталог",callback_data="catalogs")],[InlineKeyboardButton(text="Главное меню",callback_data="home",icon_custom_emoji_id="5219861831446705632")]]
-    await q.message.edit_text(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),parse_mode="HTML");await q.answer()
+    return text,InlineKeyboardMarkup(inline_keyboard=buttons)
 
-@dp.callback_query(F.data.startswith("pollminus:"))
-async def polling_cart_minus(q):
-    pid=int(q.data.split(":")[1])
+@dp.callback_query((F.data=="pollcart")|F.data.startswith("pollcart:"))
+async def polling_cart_view(q):
+    clear_input(q.from_user.id)
+    try:page=int(q.data.split(":")[1]) if ":" in q.data else 0
+    except ValueError:page=0
+    text,markup=polling_cart_content(q.from_user.id,page)
+    await q.message.edit_text(text,reply_markup=markup,parse_mode="HTML");await q.answer()
+
+@dp.callback_query(F.data.startswith(("pollminus:","pollplus:","pollremove:")))
+async def polling_cart_change(q):
+    try:
+        parts=q.data.split(":");action,pid=parts[0],int(parts[1]);page=int(parts[2]) if len(parts)>2 else 0
+        if action=="pollremove":update_polling_cart(q.from_user.id,pid,quantity=0)
+        else:update_polling_cart(q.from_user.id,pid,delta=1 if action=="pollplus" else -1)
+    except (ValueError,IndexError) as exc:return await q.answer(str(exc),show_alert=True)
+    text,markup=polling_cart_content(q.from_user.id,page)
+    await q.message.edit_text(text,reply_markup=markup,parse_mode="HTML");await q.answer()
+
+@dp.callback_query(F.data.startswith("pollqty:"))
+async def polling_quantity_start(q):
+    try:pid=int(q.data.split(":")[1])
+    except (ValueError,IndexError):return await q.answer("Товар не найден.",show_alert=True)
     with db() as c:
-        row=c.execute("SELECT quantity FROM cart_items WHERE user_id=? AND product_id=?",(q.from_user.id,pid)).fetchone()
-        if row:
-            if row["quantity"]<=1:c.execute("DELETE FROM cart_items WHERE user_id=? AND product_id=?",(q.from_user.id,pid))
-            else:c.execute("UPDATE cart_items SET quantity=quantity-1,updated_at=CURRENT_TIMESTAMP WHERE user_id=? AND product_id=?",(q.from_user.id,pid))
-    await polling_cart_view(q)
+        p=c.execute("SELECT * FROM products WHERE id=? AND active=1 AND "+product_available_clause(),(pid,)).fetchone()
+    if not p:return await q.answer("Товар недоступен.",show_alert=True)
+    touch(q.from_user);clear_input(q.from_user.id);POLL_QUANTITY_INPUT[q.from_user.id]=pid
+    await q.message.answer(f"🔢 {p['title']}\nВведи количество от {p['min_quantity']} до {quantity_limit(p)} шт. или /cancel.")
+    await q.answer()
 
-def checkout_order(uid, email):
+def quote_cart(c,uid):
+    quantities=c.execute("SELECT product_id,quantity FROM cart_items WHERE user_id=? ORDER BY product_id",(uid,)).fetchall()
+    if not quantities:raise ValueError("Корзина пуста.")
+    archive_unavailable_products(c)
+    fee=current_commission(c)
+    lines=[]
+    for item in quantities:
+        qty=item["quantity"]
+        p=c.execute("SELECT * FROM products WHERE id=? AND active=1 AND "+product_available_clause(),(item["product_id"],)).fetchone()
+        if not p:raise ValueError("Один из товаров больше недоступен. Обнови корзину.")
+        validate_quantity(p,qty)
+        lines.append((p,qty,unit_price(p,fee),line_price(p,qty,fee)))
+    total=money(sum(Decimal(str(line)) for _,_,_,line in lines))
+    return lines,total
+
+def checkout_order(uid,email,expected_items=None,expected_total=None):
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         ensure_user_row(c,uid)
         user=c.execute("SELECT balance,banned FROM users WHERE id=?",(uid,)).fetchone()
         if user["banned"]:raise ValueError("Доступ ограничен.")
-        quantities=c.execute("SELECT product_id,quantity FROM cart_items WHERE user_id=? ORDER BY product_id",(uid,)).fetchall()
-        if not quantities:raise ValueError("Корзина пуста.")
-        archive_unavailable_products(c)
-        settings={x["key"]:x["value"] for x in c.execute("SELECT key,value FROM settings WHERE key IN ('fee','rate')")}
-        commission=commission_rub(settings.get("fee","0.90"),settings.get("rate","0"))
-        lines=[]
-        for item in quantities:
-            qty=int(item["quantity"])
-            if not 1<=qty<=99:raise ValueError("Проверь количество товаров.")
-            p=c.execute("SELECT * FROM products WHERE id=? AND active=1 AND "+product_available_clause(),(item["product_id"],)).fetchone()
-            if not p:raise ValueError("Один из товаров больше недоступен. Обнови корзину.")
-            if p["stock"]!=0 and p["stock"]<qty:raise ValueError("Недостаточно остатка товара: "+p["title"])
-            unit=money(Decimal(str(p["price"]))+Decimal(str(commission)))
-            lines.append((p,qty,unit,money(Decimal(str(unit))*qty)))
-        total=money(sum(Decimal(str(line)) for _,_,_,line in lines))
+        try:lines,total=quote_cart(c,uid)
+        except ValueError as exc:
+            if expected_items is not None:raise CartChangedError(str(exc)) from exc
+            raise
+        if expected_items is not None and cart_quantities(expected_items)!={p["id"]:qty for p,qty,_,_ in lines}:
+            raise CartChangedError("Корзина изменилась. Обнови её и проверь товары перед оплатой.")
+        if expected_total is not None:
+            try:quoted=float(expected_total)
+            except (TypeError,ValueError):raise ValueError("Некорректная сумма заказа.")
+            if not math.isfinite(quoted) or quoted<0 or abs(quoted-total)>0.000001:
+                raise CartChangedError("Цена заказа изменилась. Обнови корзину и проверь сумму перед оплатой.")
         bal=float(user["balance"] or 0)
         if bal<total:raise ValueError(f"Недостаточно средств. Нужно {total:.2f} ₽, баланс {bal:.2f} ₽.")
         oid=c.execute("INSERT INTO orders(user_id,status,total,email) VALUES(?,'new',?,?)",(uid,total,email)).lastrowid
@@ -426,19 +569,21 @@ async def notify_order(uid,oid,total,lines,email):
 async def polling_checkout(q):
     uid=q.from_user.id;touch(q.from_user)
     if blocked(uid):return await q.answer("Доступ ограничен.",show_alert=True)
-    with db() as c:
-        if not c.execute("SELECT 1 FROM cart_items WHERE user_id=?",(uid,)).fetchone():
-            return await q.answer("Корзина пуста.",show_alert=True)
+    try:
+        with db() as c:lines,total=quote_cart(c,uid)
+    except ValueError as exc:return await q.answer(str(exc),show_alert=True)
     clear_input(uid)
     POLL_EMAIL_INPUT.add(uid)
-    await q.message.answer("📧 Отправь Gmail для связи по заказу. Например: playername@gmail.com. Никому не передавай пароли или коды подтверждения.")
+    POLL_CHECKOUT_QUOTES[uid]=([{"product_id":p["id"],"quantity":qty} for p,qty,_,_ in lines],total)
+    await q.message.answer(f"📧 Итого: {total:.2f} ₽. Для оформления отправь Gmail для связи по заказу (например, playername@gmail.com). Никому не передавай пароли или коды подтверждения. /cancel — отменить.")
     await q.answer()
 
 @dp.callback_query(F.data=="favorites")
 async def polling_favorites(q):
     with db() as c:
-        rows=c.execute("SELECT p.id,p.title,p.price FROM favorites f JOIN products p ON p.id=f.product_id WHERE f.user_id=? AND p.active=1 AND "+product_available_clause()+" ORDER BY f.created_at DESC",(q.from_user.id,)).fetchall()
-    buttons=[[InlineKeyboardButton(text=f"🛒 {x['title']} · {x['price']:.2f} ₽",callback_data=f"product:{x['id']}"),InlineKeyboardButton(text="✖",callback_data=f"favremove:{x['id']}")] for x in rows]
+        rows=c.execute("SELECT p.* FROM favorites f JOIN products p ON p.id=f.product_id WHERE f.user_id=? AND p.active=1 AND "+product_available_clause()+" ORDER BY f.created_at DESC",(q.from_user.id,)).fetchall()
+        fee=current_commission(c)
+    buttons=[[InlineKeyboardButton(text=f"🛒 {x['title']} · {unit_price(x,fee):.2f} ₽/шт",callback_data=f"product:{x['id']}"),InlineKeyboardButton(text="✖",callback_data=f"favremove:{x['id']}")] for x in rows]
     buttons.append([InlineKeyboardButton(text="⬅️ Главное меню",callback_data="home")])
     await q.message.edit_text("⭐ <b>Избранное</b>\n"+("\n".join("• "+html.escape(x["title"]) for x in rows) if rows else "Пока ничего не добавлено."),reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),parse_mode="HTML")
     await q.answer()
@@ -462,6 +607,8 @@ REVIEW_INPUT={}
 def clear_input(uid):
     TOPUP_INPUT.discard(uid)
     POLL_EMAIL_INPUT.discard(uid)
+    POLL_QUANTITY_INPUT.pop(uid,None)
+    POLL_CHECKOUT_QUOTES.pop(uid,None)
     REVIEW_INPUT.pop(uid,None)
 
 
@@ -501,9 +648,9 @@ async def publish_polling_review(user,oid,rating,comment):
         if not order or order["status"]!="completed": raise ValueError("Отзыв доступен только после выполненного заказа.")
         cur=c.execute("INSERT OR IGNORE INTO order_reviews(order_id,user_id,rating,comment,publication_state) VALUES(?,?,?,?,'pending')",(oid,user.id,rating,comment[:1500]))
         if cur.rowcount!=1: raise ValueError("На этот заказ уже оставлен отзыв.")
-        items=c.execute("SELECT title,line_total FROM order_items WHERE order_id=?",(oid,)).fetchall()
+        items=c.execute("SELECT title,quantity,line_total FROM order_items WHERE order_id=?",(oid,)).fetchall()
     uname="@"+order["username"] if order["username"] else "Покупатель"
-    entries=[f"{x['title']} — {float(x['line_total']):.2f} ₽" for x in items]
+    entries=[f"{x['title']}"+(f" × {x['quantity']}" if x['quantity']>1 else "")+f" — {float(x['line_total']):.2f} ₽" for x in items]
     purchase="\n".join(entries)
     if len(purchase)>1900:
         shown=[]
@@ -579,6 +726,8 @@ async def polling_balance(q):
 
 TOPUP_INPUT=set()
 POLL_EMAIL_INPUT=set()
+POLL_QUANTITY_INPUT={}
+POLL_CHECKOUT_QUOTES={}
 
 def valid_gmail(value):
     return bool(re.fullmatch(r'[a-z0-9][a-z0-9._%+-]{0,63}@gmail\.com',str(value or '').strip().lower()))
@@ -697,7 +846,7 @@ def args(m):
 
 async def show_admin_help(m, admin_id):
     if not isadmin(admin_id): return
-    await m.answer("🛠 <b>Панель управления MËPTB Shop</b>\n\n<b>КАТАЛОГ И ТОВАРЫ</b>\n/list — показать ID каталогов, категорий и товаров.\n/addcatalog Название | 🎮 — создать новый каталог.\n/addcategory ID_каталога | Название | 📁 — добавить категорию внутрь каталога.\n/addproduct ID_категории | Название | цена | остаток | описание — добавить товар текстом. Обычно удобнее создавать товары в Mini App.\n\nПорядок создания: /addcatalog → /list (узнать ID каталога) → /addcategory ID_каталога | Название → /list (узнать ID категории).\n/deleteproduct ID_товара — скрыть товар из магазина (не стирает его из базы).\n\n<b>ПОКУПАТЕЛИ</b>\n/ban ID_пользователя — закрыть пользователю доступ к магазину.\n/unban ID_пользователя — вернуть доступ.\n\n<b>ЦЕНЫ</b>\n/setcommission 0.90 — изменить комиссию в долларах.\n/setrate 90.50 — вручную задать USD/RUB до следующего успешного обновления от ЦБ.\n\n<b>ПОДДЕРЖКА</b>\nПокупатель нажимает «Поддержка» и пишет боту. Чтобы ответить, нажми «Ответить» на пересланном сообщении покупателя и отправь ответ.\n/closeticket ID_пользователя — закрыть обращение.\n/reply ID_пользователя текст — запасной способ отправить текстовый ответ.\n/stats — статистика магазина.\n/broadcast ТЕКСТ — рассылка всем пользователям.\n/orderstatus ID processing|executing|completed|cancelled — статус заказа.\n\nКоманды доступны только главному администратору (ADMIN_ID).",parse_mode="HTML")
+    await m.answer("🛠 <b>Панель управления MËPTB Shop</b>\n\n<b>КАТАЛОГ И ТОВАРЫ</b>\n/list — показать ID каталогов, категорий и товаров.\n/addcatalog Название | 🎮 — создать новый каталог.\n/addcategory ID_каталога | Название | 📁 — добавить категорию внутрь каталога.\n/addproduct ID_категории | Название | цена | остаток | описание — добавить товар текстом. Обычно удобнее создавать товары в Mini App.\n/productlimits ID мин макс комиссия — изменить лимиты и комиссию (0=без комиссии, 1=с комиссией, макс 0=без лимита).\n\nПорядок создания: /addcatalog → /list (узнать ID каталога) → /addcategory ID_каталога | Название → /list (узнать ID категории).\n/deleteproduct ID_товара — скрыть товар из магазина (не стирает его из базы).\n\n<b>ПОКУПАТЕЛИ</b>\n/ban ID_пользователя — закрыть пользователю доступ к магазину.\n/unban ID_пользователя — вернуть доступ.\n\n<b>ЦЕНЫ</b>\n/setcommission 0.90 — изменить комиссию в долларах.\n/setrate 90.50 — вручную задать USD/RUB до следующего успешного обновления от ЦБ.\n\n<b>ПОДДЕРЖКА</b>\nПокупатель нажимает «Поддержка» и пишет боту. Чтобы ответить, нажми «Ответить» на пересланном сообщении покупателя и отправь ответ.\n/closeticket ID_пользователя — закрыть обращение.\n/reply ID_пользователя текст — запасной способ отправить текстовый ответ.\n/stats — статистика магазина.\n/broadcast ТЕКСТ — рассылка всем пользователям.\n/orderstatus ID processing|executing|completed|cancelled — статус заказа.\n\nКоманды доступны только главному администратору (ADMIN_ID).",parse_mode="HTML")
 
 @dp.message(Command("admin"))
 async def admin_command(m):
@@ -743,16 +892,36 @@ async def addproduct(m):
         return
     a=args(m)
     if len(a)<5 or not a[0].isdigit():
-        return await m.answer("Формат: /addproduct ID_категории | Название | цена | остаток | описание")
+        return await m.answer("Формат: /addproduct ID_категории | Название | цена | остаток | описание [| мин | макс (0=без лимита) | комиссия (1/0)]")
     try:
-        price=float(a[2].replace(",",".")); stock=int(a[3])
+        price=float(a[2].replace(",",".")); stock=strict_int(a[3],"Остаток")
+        policy={}
+        if len(a)>5:policy["min_quantity"]=a[5]
+        if len(a)>6:policy["max_quantity"]=a[6]
+        if len(a)>7:policy["commission_enabled"]=strict_int(a[7],"Комиссия")
+        minimum,maximum,enabled=product_policy(policy)
         if not math.isfinite(price) or price<0 or stock<0:
             raise ValueError()
         with db() as c:
-            c.execute("INSERT INTO products(category_id,title,price,stock,description) VALUES(?,?,?,?,?)",(int(a[0]),a[1],money(price),stock,a[4]))
+            c.execute("INSERT INTO products(category_id,title,price,stock,description,min_quantity,max_quantity,commission_enabled) VALUES(?,?,?,?,?,?,?,?)",(int(a[0]),a[1],money(price),stock,a[4],minimum,maximum,enabled))
         await m.answer("Товар добавлен в общий каталог.")
     except (ValueError,sqlite3.IntegrityError):
         await m.answer("Проверь поля и ID категории.")
+
+@dp.message(Command("productlimits"))
+async def edit_product_limits(m):
+    if not isadmin(m.from_user.id):return
+    values=(m.text or "").split()
+    if len(values)!=5:return await m.answer("Формат: /productlimits ID мин макс комиссия (макс 0 — без лимита, комиссия 0/1).")
+    try:
+        pid=strict_int(values[1],"ID")
+        if not 0<pid<=2**63-1:raise ValueError("Некорректный ID товара.")
+        minimum,maximum,enabled=product_policy({"min_quantity":values[2],"max_quantity":values[3],"commission_enabled":strict_int(values[4],"Комиссия")})
+        with db() as c:
+            cur=c.execute("UPDATE products SET min_quantity=?,max_quantity=?,commission_enabled=? WHERE id=?",(minimum,maximum,enabled,pid))
+            found=cur.rowcount
+    except ValueError as exc:return await m.answer(str(exc))
+    await m.answer("Настройки сохранены." if found else "Товар не найден.")
 
 @dp.message(Command("deleteproduct"))
 async def deleteproduct(m):
@@ -868,6 +1037,18 @@ async def support_messages(m):
     if blocked(m.from_user.id):
         clear_input(m.from_user.id)
         return
+    uid=m.from_user.id
+    if uid in POLL_QUANTITY_INPUT:
+        if not m.text or m.text.startswith("/"):return
+        pid=POLL_QUANTITY_INPUT[uid]
+        try:
+            qty=strict_int(m.text,"Количество")
+            if qty<1:raise ValueError("Укажи положительное количество.")
+            update_polling_cart(uid,pid,quantity=qty)
+        except ValueError as exc:return await m.answer(str(exc)+" /cancel — отменить.")
+        clear_input(uid)
+        text,markup=polling_cart_content(uid)
+        return await m.answer(text,reply_markup=markup,parse_mode="HTML")
     if m.from_user.id in REVIEW_INPUT and m.text:
         oid,rating=REVIEW_INPUT[m.from_user.id]
         try:
@@ -886,8 +1067,10 @@ async def support_messages(m):
             return await m.answer("Доступ ограничен.")
         if not valid_gmail(email):return await m.answer("❌ Нужен корректный Gmail для связи по заказу. Например: playername@gmail.com.")
         POLL_EMAIL_INPUT.discard(uid)
+        quote=POLL_CHECKOUT_QUOTES.pop(uid,None)
+        if quote is None:return await m.answer("Открой корзину и начни оформление заново.")
         try:
-            oid,total,lines=checkout_order(uid,email)
+            oid,total,lines=checkout_order(uid,email,*quote)
         except ValueError as exc:
             return await m.answer(str(exc))
         await notify_order(uid,oid,total,lines,email)
@@ -1005,22 +1188,15 @@ async def api_cart(req):
             c.execute("DELETE FROM cart_items WHERE user_id=? AND product_id NOT IN (SELECT id FROM products WHERE active=1 AND "+product_available_clause()+")",(uid,))
         return web.json_response({"items":rows})
     try:
-        body=await req.json();items=body.get("items")
-        if not isinstance(items,list) or len(items)>50:raise ValueError("Некорректная корзина.")
-        quantities={}
-        for item in items:
-            if not isinstance(item,dict):raise ValueError("Некорректная корзина.")
-            pid=int(item.get("product_id",0));qty=int(item.get("quantity",0))
-            if pid<=0 or qty<1 or qty>99:raise ValueError("Проверь количество товаров.")
-            quantities[pid]=quantities.get(pid,0)+qty
-        if any(q>99 for q in quantities.values()):raise ValueError("Максимум 99 единиц одного товара.")
+        body=await req.json()
+        quantities=cart_quantities(body.get("items"))
         with db() as c:
             c.execute("BEGIN IMMEDIATE")
             ensure_user_row(c,uid)
             for pid,qty in quantities.items():
-                p=c.execute("SELECT stock,active,start_at,expires_at FROM products WHERE id=?",(pid,)).fetchone()
-                if not p or not p["active"] or (p["start_at"] and p["start_at"]>datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")) or (p["expires_at"] and p["expires_at"]<=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")) or p["stock"]==-1:raise ValueError("Один из товаров больше недоступен.")
-                if p["stock"]!=0 and qty>p["stock"]:raise ValueError("Недостаточно остатка товара.")
+                p=c.execute("SELECT * FROM products WHERE id=? AND active=1 AND "+product_available_clause(),(pid,)).fetchone()
+                if not p:raise ValueError("Один из товаров больше недоступен.")
+                validate_quantity(p,qty)
             c.execute("DELETE FROM cart_items WHERE user_id=?",(uid,))
             for pid,qty in quantities.items():
                 c.execute("INSERT INTO cart_items(user_id,product_id,quantity,updated_at) VALUES(?,?,?,CURRENT_TIMESTAMP)",(uid,pid,qty))
@@ -1035,9 +1211,12 @@ async def api_checkout(req):
         body=await req.json()
         email=str(body.get("email","")).strip().lower()
         if not valid_gmail(email):raise ValueError("Укажи корректный Gmail для связи по заказу.")
-        oid,total,lines=checkout_order(uid,email)
+        if ("expected_items" in body)!=("expected_total" in body) or ("expected_items" in body and (body["expected_items"] is None or body["expected_total"] is None)):
+            raise ValueError("Обнови корзину перед оплатой.")
+        oid,total,lines=checkout_order(uid,email,body.get("expected_items"),body.get("expected_total"))
         await notify_order(uid,oid,total,lines,email)
         return web.json_response({"ok":True,"order_id":oid,"total":total})
+    except CartChangedError as e:return web.json_response({"message":str(e)},status=409)
     except (ValueError,TypeError) as e:return web.json_response({"message":str(e)},status=400)
 
 async def api_favorites(req):
@@ -1046,7 +1225,8 @@ async def api_favorites(req):
     if blocked(uid):return web.json_response({"message":"Доступ ограничен."},status=403)
     if req.method=="GET":
         with db() as c:
-            rows=[dict(x) for x in c.execute("SELECT p.id,p.title,p.description,p.price,p.stock,p.image_url FROM favorites f JOIN products p ON p.id=f.product_id WHERE f.user_id=? AND p.active=1 AND "+product_available_clause()+" ORDER BY f.created_at DESC",(uid,)).fetchall()]
+            fee=current_commission(c)
+            rows=[priced_product(x,fee) for x in c.execute("SELECT p.* FROM favorites f JOIN products p ON p.id=f.product_id WHERE f.user_id=? AND p.active=1 AND "+product_available_clause()+" ORDER BY f.created_at DESC",(uid,)).fetchall()]
         return web.json_response({"items":rows})
     try:
         body=await req.json();pid=int(body.get("product_id",0));action=body.get("action","toggle")
@@ -1288,14 +1468,15 @@ async def api_catalog(req):
     with db() as c:
         archive_unavailable_products(c)
         out=[]
+        fee=current_commission(c)
         for x in c.execute("SELECT * FROM catalogs ORDER BY id").fetchall():
             z={"id":x["id"],"title":x["title"],"emoji":x["emoji"],"image_url":x["image_url"] or "","categories":[]}
             for y in c.execute("SELECT * FROM categories WHERE catalog_id=? ORDER BY id",(x["id"],)).fetchall():
                 archive_unavailable_products(c)
-                sql="SELECT id,title,description,price,stock,image_url,start_at,duration_seconds,expires_at,active FROM products WHERE category_id=?"
+                sql="SELECT id,title,description,price,stock,image_url,start_at,duration_seconds,expires_at,active,min_quantity,max_quantity,commission_enabled FROM products WHERE category_id=?"
                 if not isadmin(uid):sql+=" AND active=1 AND "+product_available_clause()
                 sql+=" ORDER BY id"
-                ps=[dict(p) for p in c.execute(sql,(y["id"],)).fetchall()]
+                ps=[priced_product(p,fee) for p in c.execute(sql,(y["id"],)).fetchall()]
                 z["categories"].append({"id":y["id"],"title":y["title"],"emoji":y["emoji"],"image_url":y["image_url"] or "","products":ps})
             out.append(z)
         st={r["key"]:r["value"] for r in c.execute("SELECT * FROM settings").fetchall()}
@@ -1470,7 +1651,7 @@ async def api_update_product(req):
         title=str(body.get("title","")).strip()
         description=str(body.get("description","")).strip()
         price=float(str(body.get("price","")).replace(",","."))
-        stock=int(body.get("stock",0))
+        stock=strict_int(body.get("stock",0),"Остаток")
         if product_id<=0: raise ValueError("Не указан товар.")
         if not 1<=len(title)<=100: raise ValueError("Название должно содержать от 1 до 100 символов.")
         if len(description)>1500: raise ValueError("Описание слишком длинное (максимум 1500 символов).")
@@ -1479,10 +1660,13 @@ async def api_update_product(req):
         active=body.get("active")
         if active is not None and type(active) is not bool:raise ValueError("Некорректная видимость товара.")
         with db() as c:
-            if not c.execute("SELECT id FROM products WHERE id=?",(product_id,)).fetchone():
+            existing=c.execute("SELECT * FROM products WHERE id=?",(product_id,)).fetchone()
+            if not existing:
                 return web.json_response({"message":"Товар не найден."},status=404)
+            minimum,maximum,enabled=product_policy(body,existing)
             if not c.execute("SELECT id FROM categories WHERE id=?",(category_id,)).fetchone():
                 return web.json_response({"message":"Выбранная категория не найдена."},status=400)
+            c.execute("UPDATE products SET min_quantity=?,max_quantity=?,commission_enabled=? WHERE id=?",(minimum,maximum,enabled,product_id))
             if active is not None:
                 c.execute("UPDATE products SET active=? WHERE id=?",(int(active),product_id))
             if "image_url" in body:
@@ -1511,7 +1695,8 @@ async def api_create_product(req):
         title=str(body.get("title","")).strip()
         description=str(body.get("description","")).strip()
         price=float(str(body.get("price","")).replace(",","."))
-        stock=int(body.get("stock",0))
+        stock=strict_int(body.get("stock",0),"Остаток")
+        minimum,maximum,enabled=product_policy(body)
         image_url=str(body.get("image_url","")).strip()
         days=int(body.get("duration_days",0) or 0);hours=int(body.get("duration_hours",0) or 0);minutes=int(body.get("duration_minutes",0) or 0)
         if min(days,hours,minutes)<0 or days>3650 or hours>23 or minutes>59:raise ValueError("Проверь срок действия: дни до 3650, часы до 23, минуты до 59.")
@@ -1539,7 +1724,7 @@ async def api_create_product(req):
             exists=c.execute("SELECT id FROM categories WHERE id=?",(category_id,)).fetchone()
             if not exists:
                 return web.json_response({"message":"Выбранная категория не найдена."},status=400)
-            cur=c.execute("INSERT INTO products(category_id,title,description,price,stock,image_url,start_at,duration_seconds,expires_at) VALUES(?,?,?,?,?,?,?,?,?)",(category_id,title,description,money(price),stock,image_url,start_at,duration,expires_at))
+            cur=c.execute("INSERT INTO products(category_id,title,description,price,stock,image_url,start_at,duration_seconds,expires_at,min_quantity,max_quantity,commission_enabled) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",(category_id,title,description,money(price),stock,image_url,start_at,duration,expires_at,minimum,maximum,enabled))
             product_id=cur.lastrowid
         return web.json_response({"ok":True,"product_id":product_id})
     except (ValueError,TypeError) as e:

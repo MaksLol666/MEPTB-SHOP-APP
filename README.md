@@ -97,3 +97,14 @@ The initial Brawl Stars and OpenAI catalogs are seeded automatically. Their cate
 Run `python -m unittest discover -s tests -v` after installing the dependencies. Tests use an isolated temporary database and mock Telegram messages. They cover authentication, shared cart, checkout and cancellation, top-up idempotency, review publishing, and statistics reset. No live orders or users are modified.
 
 Stock value -1 means sold out; 0 remains unlimited. Admins can view hidden/sold-out items, change visibility, and replenish them without creating a new product. Gmail is for order-related contact only; never request or forward passwords or verification codes.
+
+## Product quantity and commission settings
+Mini App → Управление магазином → Товары → Добавить / Изменить:
+- **Цена за единицу**: the amount in RUB for one unit of the product.
+- **Минимум в заказе**: default 1, set 50 for a product sold in a minimum of 50 units.
+- **Максимум в заказе**: 0 means no product-specific limit (safety limit 100,000 units per product); otherwise it must be at least the minimum. Finite stock is always respected.
+- **Комиссия**: turn it off for selected products; their displayed unit price and actual wallet charge exclude the global USD commission.
+
+Existing products keep their prior behavior: minimum 1, maximum 99, commission enabled. The database migrates existing cart rows and product settings without touching orders, users or balances. Admins can choose the quantity policies freely. No new catalogs or products are added by this upgrade.
+Polling buyers can enter an exact quantity or use +/- and remove controls. The Mini App and polling checkout revalidate stock and limits; the new clients verify the displayed cart and amount before debit. /productlimits ID MIN MAX COMMISSION (0/1) changes these settings in the polling admin.
+Independent Telegram custom emoji: ✈️, 🌟 and 🔔 use their configured IDs for button and HTML text rendering.

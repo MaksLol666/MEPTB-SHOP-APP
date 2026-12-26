@@ -158,6 +158,128 @@ class ShopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.req("POST","/api/admin/topups/action",999,body))[0],200)
         self.assertEqual((await self.req("POST","/api/admin/topups/action",999,body))[0],400)
         self.assertEqual(self.balance(),10.25)
+    def admin_product_body(self,**changes):
+        with main.db() as c:category=c.execute("SELECT category_id FROM products WHERE id=?",(self.pid,)).fetchone()[0]
+        body=dict(category_id=category,title="Test quantity item",description="Test",price="0.75",stock=0,min_quantity=50,max_quantity=0,commission_enabled=False)
+        return dict(body,**changes)
+
+    async def test_admin_policy_create_edit_and_no_extra_items(self):
+        body=self.admin_product_body()
+        self.assertEqual((await self.req("POST","/api/admin/products",42,body))[0],403)
+        status,result=await self.req("POST","/api/admin/products",999,body)
+        self.assertEqual(status,200,result)
+        pid=result["product_id"]
+        with main.db() as c:
+            self.assertEqual(tuple(c.execute("SELECT min_quantity,max_quantity,commission_enabled FROM products WHERE id=?",(pid,)).fetchone()),(50,0,0))
+        for bad in ({"min_quantity":0},{"min_quantity":50.5},{"max_quantity":49},{"max_quantity":100001},{"commission_enabled":"false"}):
+            self.assertEqual((await self.req("POST","/api/admin/products",999,dict(body,**bad)))[0],400)
+        edit=dict(body,product_id=pid,min_quantity=100,max_quantity=1000,commission_enabled=True)
+        self.assertEqual((await self.req("POST","/api/admin/products/update",999,edit))[0],200)
+        # Legacy edit lacking new payload fields leaves saved policy intact.
+        for key in ("min_quantity","max_quantity","commission_enabled"):edit.pop(key)
+        edit["title"]="Renamed"
+        self.assertEqual((await self.req("POST","/api/admin/products/update",999,edit))[0],200)
+        with main.db() as c:
+            self.assertEqual(tuple(c.execute("SELECT title,min_quantity,max_quantity,commission_enabled FROM products WHERE id=?",(pid,)).fetchone()),("Renamed",100,1000,1))
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM products").fetchone()[0],3)
+
+    async def test_policy_limits_stock_and_invalid_cart_inputs(self):
+        with main.db() as c:c.execute("UPDATE products SET min_quantity=50,max_quantity=1000,stock=120 WHERE id=?",(self.second,))
+        for qty in (1,49,121,1001,100001,50.5,True):
+            self.assertEqual((await self.cart([{"product_id":self.second,"quantity":qty}]))[0],400,qty)
+        for qty in (50,100,120):
+            self.assertEqual((await self.cart([{"product_id":self.second,"quantity":qty}]))[0],200,qty)
+        self.assertEqual((await self.cart([{"product_id":self.second,"quantity":60},{"product_id":self.second,"quantity":61}]))[0],400)
+        with main.db() as c:c.execute("UPDATE products SET stock=0,max_quantity=0 WHERE id=?",(self.second,))
+        self.assertEqual((await self.cart([{"product_id":self.second,"quantity":100000}]))[0],200)
+        self.assertEqual((await self.req("GET","/api/cart"))[1]["items"][0]["quantity"],100000)
+
+    async def test_mixed_commission_checkout_and_cancel(self):
+        with main.db() as c:c.execute("UPDATE products SET price=.75,min_quantity=50,max_quantity=500,stock=500,commission_enabled=0 WHERE id=?",(self.second,))
+        items=[{"product_id":self.pid,"quantity":2},{"product_id":self.second,"quantity":100}]
+        self.assertEqual((await self.cart(items))[0],200)
+        with main.db() as c:c.execute("UPDATE users SET balance=200 WHERE id=42")
+        _,catalog=await self.req("GET","/api/catalog")
+        all_products={p["id"]:p for cat in catalog["catalogs"] for sub in cat["categories"] for p in sub["products"]}
+        self.assertEqual(all_products[self.second]["commission_rub"],0)
+        self.assertEqual(all_products[self.second]["unit_price"],.75)
+        self.assertEqual(all_products[self.pid]["unit_price"],14.69)
+        self.assertEqual((await self.req("POST","/api/favorites",body={"product_id":self.second,"action":"add"}))[0],200)
+        fav=(await self.req("GET","/api/favorites"))[1]["items"][0]
+        self.assertEqual((fav["min_quantity"],fav["max_quantity"],fav["commission_enabled"],fav["unit_price"]),(50,500,0,.75))
+        status,order=await self.req("POST","/api/checkout",body={"email":"buyer@gmail.com","expected_items":items,"expected_total":104.38})
+        self.assertEqual(status,200,order)
+        self.assertAlmostEqual(self.balance(),95.62)
+        with main.db() as c:
+            lines=[tuple(x) for x in c.execute("SELECT product_id,unit_price,quantity,line_total FROM order_items ORDER BY product_id")]
+        self.assertEqual(lines,[(self.pid,14.69,2,29.38),(self.second,.75,100,75.0)])
+        self.assertEqual((await self.req("POST","/api/admin/orders/status",999,{"order_id":order["order_id"],"status":"cancelled"}))[0],200)
+        self.assertEqual(self.balance(),200)
+        with main.db() as c:self.assertEqual(c.execute("SELECT stock FROM products WHERE id=?",(self.second,)).fetchone()[0],500)
+
+    async def test_stale_quantity_and_expected_quote_never_debit(self):
+        items=[{"product_id":self.second,"quantity":50}]
+        self.assertEqual((await self.cart(items))[0],200)
+        with main.db() as c:c.execute("UPDATE users SET balance=10000 WHERE id=42")
+        with main.db() as c:c.execute("UPDATE products SET min_quantity=100 WHERE id=?",(self.second,))
+        self.assertEqual((await self.req("POST","/api/checkout",body={"email":"buyer@gmail.com"}))[0],400)
+        self.assertEqual(self.balance(),10000)
+        with main.db() as c:c.execute("UPDATE products SET min_quantity=1 WHERE id=?",(self.second,))
+        self.assertEqual((await self.req("POST","/api/checkout",body={"email":"buyer@gmail.com","expected_items":items,"expected_total":500}))[0],409)
+        main.add_polling_cart(42,self.second)
+        self.assertEqual((await self.req("POST","/api/checkout",body={"email":"buyer@gmail.com","expected_items":items,"expected_total":617}))[0],409)
+        self.assertEqual(self.balance(),10000)
+        with main.db() as c:self.assertEqual(c.execute("SELECT COUNT(*) FROM orders").fetchone()[0],0)
+
+    async def test_polling_minimum_exact_quantity_and_navigation(self):
+        with main.db() as c:c.execute("UPDATE products SET min_quantity=50,max_quantity=200,commission_enabled=0 WHERE id=?",(self.second,))
+        await self.cart([])
+        self.assertEqual(main.add_polling_cart(42,self.second),50)
+        self.assertEqual(main.update_polling_cart(42,self.second,quantity=100),100)
+        self.assertEqual((await self.req("GET","/api/cart"))[1]["items"][0]["quantity"],100)
+        for qty in (49,201):
+            with self.assertRaises(ValueError):main.update_polling_cart(42,self.second,quantity=qty)
+        text,markup=main.polling_cart_content(42)
+        self.assertIn("1000.00 ₽",text)
+        self.assertIn("без комиссии",text)
+        self.assertTrue(any(b.callback_data==f"pollqty:{self.second}" for row in markup.inline_keyboard for b in row))
+        self.assertEqual(main.update_polling_cart(42,self.second,quantity=50),50)
+        with self.assertRaises(ValueError):main.update_polling_cart(42,self.second,delta=-1)
+        self.assertEqual(main.update_polling_cart(42,self.second,quantity=0),0)
+        self.assertEqual((await self.req("GET","/api/cart"))[1]["items"],[])
+        q=SimpleNamespace(data=f"pollqty:{self.second}",from_user=SimpleNamespace(id=42,username="buyer",full_name="Buyer"),answer=AsyncMock(),message=SimpleNamespace(answer=AsyncMock()))
+        await main.polling_quantity_start(q)
+        self.assertEqual(main.POLL_QUANTITY_INPUT[42],self.second)
+        m=SimpleNamespace(from_user=q.from_user,chat=SimpleNamespace(type="private"),text="125",answer=AsyncMock())
+        await main.support_messages(m)
+        self.assertEqual((await self.req("GET","/api/cart"))[1]["items"][0]["quantity"],125)
+        self.assertNotIn(42,main.POLL_QUANTITY_INPUT)
+        self.assertTrue(main.F.data.startswith(("pollminus:","pollplus:","pollremove:")).resolve(SimpleNamespace(data="pollplus:1:0")))
+
+    async def test_migration_preserves_existing_cart_and_defaults(self):
+        await self.cart([{"product_id":self.pid,"quantity":1}])
+        with main.db() as c:
+            c.execute("ALTER TABLE cart_items RENAME TO old_cart")
+            c.execute("CREATE TABLE cart_items(user_id INTEGER NOT NULL,product_id INTEGER NOT NULL,quantity INTEGER NOT NULL DEFAULT 1 CHECK(quantity BETWEEN 1 AND 99),updated_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,product_id),FOREIGN KEY(user_id) REFERENCES users(id))")
+            c.execute("INSERT INTO cart_items SELECT * FROM old_cart")
+            c.execute("DROP TABLE old_cart")
+            for column in ("min_quantity","max_quantity","commission_enabled"):
+                c.execute(f"ALTER TABLE products DROP COLUMN {column}")
+        main.init();main.init()
+        with main.db() as c:
+            self.assertEqual(tuple(c.execute("SELECT min_quantity,max_quantity,commission_enabled FROM products WHERE id=?",(self.pid,)).fetchone()),(1,99,1))
+            self.assertEqual(c.execute("SELECT quantity FROM cart_items WHERE user_id=42 AND product_id=?",(self.pid,)).fetchone()[0],1)
+            c.execute("UPDATE products SET min_quantity=50,max_quantity=0 WHERE id=?",(self.second,))
+        self.assertEqual((await self.cart([{"product_id":self.second,"quantity":1000}]))[0],200)
+        self.assertEqual((await self.req("GET","/api/cart"))[1]["items"][0]["quantity"],1000)
+
+    def test_independent_emoji_ids(self):
+        for emoji,eid in (("✈️","5330237710655306682"),("✈","5330237710655306682"),("🌟","5848259999763011021"),("🔔","5789440723292000849")):
+            self.assertEqual(main.catalog_emoji_id(emoji),eid)
+            self.assertEqual(main.standard_emoji_id(emoji),eid)
+            self.assertEqual(main.premium_text(emoji).count("<tg-emoji "),1)
+            self.assertIn(eid,main.premium_text(emoji))
+
     def test_premium_emoji_no_nested_tags(self):
         out=main.premium_text("🛍️")
         self.assertEqual(out.count("<tg-emoji "),1)
