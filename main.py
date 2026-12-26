@@ -2160,6 +2160,9 @@ async def no_cache(req,handler):
     except Exception:
         logging.exception("Request failed: %s %s",req.method,req.path)
         response=web.json_response({"message":"Временная ошибка сервера. Попробуй ещё раз."},status=500)
+    # Some hosts' MIME databases do not know WebP. Set it before FileResponse prepares headers.
+    if isinstance(response,web.FileResponse) and req.path.lower().endswith(".webp"):
+        response.content_type="image/webp"
     if req.path.startswith(("/media/","/media-assets/")):
         response.headers["Cache-Control"]="public, max-age=31536000, immutable"
     else:
