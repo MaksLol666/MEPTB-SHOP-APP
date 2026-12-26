@@ -2,7 +2,7 @@
 <html lang="ru"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#100b1d"><meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-<title>MËPTB Shop</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
+<title>MËPTB Shop</title>
 <style>
 :root {
   color-scheme: dark;
@@ -201,7 +201,7 @@ h3 { font-size: 16px; }
 </style></head>
 <body><div id="app">
 <header><img id="storeLogo" class="brand-logo" alt="MËPTB"><div><div class="brand-title">MËPTB Shop</div><div class="brand-sub">Игровые товары и цифровые услуги</div></div></header>
-<main><section id="content"><div class="loading">Загружаем магазин…</div></section></main>
+<main><section id="content" aria-live="polite"><div class="loading">Подключаем магазин…</div><noscript><div class="empty">Включи JavaScript и открой магазин заново.</div></noscript></section></main>
 <nav class="bottom-nav" aria-label="Основная навигация">
 <button class="nav-btn active" data-nav="home"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11 12 3l9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Главная</span></button>
 <button class="nav-btn" data-nav="search"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>Поиск</span></button>
@@ -209,7 +209,7 @@ h3 { font-size: 16px; }
 <button class="nav-btn" data-nav="profile"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 21v-2a7.5 7.5 0 0 1 15 0v2"/></svg><span>Профиль</span></button>
 </nav></div>
 <script>
-const tg=window.Telegram&&window.Telegram.WebApp; if(tg){tg.ready();tg.expand();try{tg.setHeaderColor("#100b1d");tg.setBackgroundColor("#0d0a16")}catch(e){}}
+let tg=null,booting=false,sdkLoadAttempt=0;
 const root=document.getElementById("content"),logo=document.getElementById("storeLogo");let data=null,view="home",activeCatalog=null,activeCategory=null,productLayout="grid",adminTab="catalogs",cart={},cartSaveQueue=Promise.resolve(),favoriteIds=new Set(),cartMutations=Promise.resolve(),cartPending=0,cartQuantityDraft={},checkoutBusy=false,checkoutMethod="email",checkoutDraft={email:"",telegram:""};
 function esc(v){return String(v==null?"":v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function media(src){return src?esc(src):""}
@@ -590,7 +590,67 @@ if(view==="admin"&&adminTab==="products"){
 area.scrollIntoView({behavior:"smooth",block:"start"});
 }
 function setupProductForm(){const form=document.getElementById("productForm");if(!form)return;form.onsubmit=async ev=>{ev.preventDefault();const btn=form.querySelector("button"),status=document.getElementById("productStatus");btn.disabled=true;status.textContent="Сохраняем товар…";try{const fd=new FormData(form),body={category_id:fd.get("category_id"),title:fd.get("title"),description:fd.get("description"),price:fd.get("price"),stock:fd.get("stock"),duration_days:fd.get("duration_days"),duration_hours:fd.get("duration_hours"),duration_minutes:fd.get("duration_minutes"),start_at:fd.get("start_at"),image_url:"",...productPurchaseBody(fd)};const file=fd.get("image_file");if(file&&file.size){const im=new FormData();im.append("image",file);const up=await fetch("/api/admin/upload-image",{method:"POST",headers:{"X-Telegram-Init-Data":tg.initData},body:im});const uj=await up.json();if(!up.ok)throw Error(uj.message||"Не удалось загрузить фото");body.image_url=uj.image_url}const r=await fetch("/api/admin/products",{method:"POST",headers:{"Content-Type":"application/json","X-Telegram-Init-Data":tg.initData},body:JSON.stringify(body)});const j=await r.json();if(!r.ok)throw Error(j.message||"Ошибка создания");await loadData(false);adminTab="products";adminPage();const st=document.getElementById("productStatus");if(st)st.textContent="✓ Товар #"+j.product_id+" создан"}catch(e){status.className="status error";status.textContent=e.message}finally{btn.disabled=false}}}
-async function loadData(render){if(!tg||!tg.initData)throw Error("Telegram не передал данные авторизации. Открой Mini App кнопкой внутри бота.");const headers={"X-Telegram-Init-Data":tg.initData};const r=await fetch("/api/catalog",{headers,cache:"no-store"});const j=await r.json();if(!r.ok)throw Error(j.message||"Не удалось загрузить магазин");data=j;const cr=await fetch("/api/cart",{headers,cache:"no-store"});const cj=await cr.json();if(!cr.ok)throw Error(cj.message||"Не удалось загрузить корзину");cart={};for(const item of cj.items||[])cart[item.product_id]=Number(item.quantity);cartQuantityDraft={};const fr=await fetch("/api/favorites",{headers,cache:"no-store"});const fj=await fr.json();if(fr.ok)favoriteIds=new Set((fj.items||[]).map(x=>Number(x.id)));updateNav();if(render!==false)renderHome()}
+// Load Telegram only after the actual page is visible. A stalled CDN must not
+// block parsing the HTML or leave a black screen in the in-app browser.
+function loadTelegramSDK(){
+ const existing=window.Telegram&&window.Telegram.WebApp;
+ if(existing)return Promise.resolve(existing);
+ return new Promise((resolve,reject)=>{
+  const script=document.createElement("script");script.async=true;const attempt=sdkLoadAttempt++;script.src="https://telegram.org/js/telegram-web-app.js"+(attempt?"?retry="+Date.now():"");
+  let done=false;
+  const finish=(error)=>{
+   if(done)return;done=true;clearTimeout(timer);script.onload=null;script.onerror=null;
+   const app=window.Telegram&&window.Telegram.WebApp;
+   if(!error&&app){resolve(app);return}
+   script.remove();reject(Error("Не удалось подключиться к Telegram. Проверь интернет и попробуй ещё раз."));
+  };
+  const timer=setTimeout(()=>finish(true),8000);
+  script.onload=()=>finish(false);script.onerror=()=>finish(true);document.head.appendChild(script);
+ });
+}
+async function shopJSON(path,headers){
+ const controller=typeof AbortController==="function"?new AbortController():null;
+ let timer;
+ const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>{if(controller)controller.abort();reject(Error("Сервер магазина не отвечает. Попробуй ещё раз."))},12000)});
+ const request=(async()=>{
+  let r;
+  try{r=await fetch(path,{headers,cache:"no-store",...(controller?{signal:controller.signal}:{})})}
+  catch(e){throw Error("Не удалось связаться с сервером магазина. Проверь интернет.")}
+  let payload;
+  try{payload=await r.json()}catch(e){throw Error("Сервер магазина вернул неверный ответ ("+r.status+").")}
+  if(!r.ok)throw Error(payload&&payload.message||"Сервер магазина временно недоступен ("+r.status+").");
+  return payload;
+ })();
+ try{return await Promise.race([request,timeout])}finally{clearTimeout(timer)}
+}
+async function loadData(render){
+ if(!tg||!tg.initData)throw Error("Telegram не передал данные авторизации. Открой Mini App кнопкой внутри бота.");
+ const headers={"X-Telegram-Init-Data":tg.initData};
+ const [j,cj]=await Promise.all([shopJSON("/api/catalog",headers),shopJSON("/api/cart",headers)]);
+ if(!j||!Array.isArray(j.catalogs)||!j.pricing||!cj||!Array.isArray(cj.items))throw Error("Магазин вернул неполные данные. Попробуй ещё раз.");
+ const nextCart={};for(const item of cj.items)nextCart[item.product_id]=Number(item.quantity);
+ data=j;cart=nextCart;cartQuantityDraft={};updateNav();if(render!==false)renderHome();
+ // Favorites are supplementary; an unavailable favorites endpoint must not hide the storefront.
+ try{const fj=await shopJSON("/api/favorites",headers);if(fj&&Array.isArray(fj.items)){favoriteIds=new Set(fj.items.map(x=>Number(x.id)));if(render!==false&&view==="home")renderHome()}}catch(e){}
+}
+function showBootError(message){
+ setContent('<div class="panel"><h2>Не удалось открыть магазин</h2><p class="muted" id="bootError"></p><button class="btn primary" type="button" id="retryBoot">Повторить загрузку</button></div>');
+ document.getElementById("bootError").textContent=message;
+ document.getElementById("retryBoot").onclick=boot;
+}
+async function boot(){
+ if(booting)return;booting=true;data=null;
+ setContent('<div class="loading">Подключаем магазин…</div>');
+ try{
+  tg=await loadTelegramSDK();
+  // Older clients may omit optional presentation methods. Auth remains mandatory.
+  for(const [method,args] of [["ready",[]],["expand",[]],["setHeaderColor",["#100b1d"]],["setBackgroundColor",["#0d0a16"]]]){
+   try{if(typeof tg[method]==="function")tg[method](...args)}catch(e){}
+  }
+  await loadData(true);
+ }catch(e){showBootError(e&&e.message?e.message:"Не удалось загрузить магазин.")}
+ finally{booting=false}
+}
 document.querySelectorAll("[data-nav]").forEach(b=>b.onclick=()=>{if(!data)return;if(b.dataset.nav==="home")goHome();if(b.dataset.nav==="search")showSearch();if(b.dataset.nav==="cart")showCart();if(b.dataset.nav==="profile")showProfile()});
-loadData(true).catch(e=>setContent('<div class="empty">⚠️ '+esc(e.message)+'</div>'));
+boot();
 </script></body></html>

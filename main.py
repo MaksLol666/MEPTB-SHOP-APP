@@ -18,7 +18,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261226-4"
+APP_VERSION="20261226-5"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -2170,7 +2170,7 @@ async def index_page(req):
     return web.FileResponse(BASE_DIR/"webapp"/"index.html",headers={"Cache-Control":"no-store, no-cache, must-revalidate, max-age=0","Pragma":"no-cache","Expires":"0"})
 
 async def health(req):
-    return web.json_response({"ok":True})
+    return web.json_response({"ok":True,"version":APP_VERSION})
 
 def create_app():
     app=web.Application(client_max_size=MAX_IMAGE_SIZE+1024*1024,middlewares=[no_cache])
@@ -2213,10 +2213,14 @@ def create_app():
 
 async def webserver():
     app=create_app()
-    logging.info("Mini App web server listening on 0.0.0.0:%s; public URL=%s",PORT,URL)
     runner=web.AppRunner(app)
     await runner.setup()
-    await web.TCPSite(runner,"0.0.0.0",PORT).start()
+    try:
+        await web.TCPSite(runner,"0.0.0.0",PORT).start()
+    except Exception:
+        await runner.cleanup()
+        raise
+    logging.info("Mini App web server started on 0.0.0.0:%s; version=%s; public URL=%s",PORT,APP_VERSION,URL)
     return runner
 
 async def main():

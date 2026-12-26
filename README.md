@@ -192,3 +192,19 @@ SCI method 42 preselects SBP; the payment page may allow changing the method.
   transactions manually; no automatic withdrawal or refund is implemented.
 - Public Telegram rules require Stars for digital goods sold within Telegram;
   verify the project's permission before enabling real external payments.
+
+## Диагностика запуска Mini App
+
+Если Telegram показывает пустой экран, сначала откройте значение
+`WEBAPP_URL` с путём `/health` в обычном браузере: например,
+`https://deadshop.bothost.tech/health`. Ответ `{"ok":true,"version":"..."}`
+подтверждает, что сервер доступен и показывает версию запущенного кода.
+Ошибка шлюза или таймаут означают, что сначала нужно проверить работу
+контейнера, домен и порт в панели Bothost. Не удаляйте базу данных.
+Сервер слушает переданный Bothost `PORT` на `0.0.0.0`, а запись
+`Mini App web server started` появляется только после успешного запуска.
+
+Если health работает, но Mini App не открывается, закройте его и откройте
+новой кнопкой из команды `/app`. Telegram SDK загружается неблокирующим
+способом; при недоступности SDK или API появляется понятная ошибка и кнопка
+повторной загрузки. Сроки ожидания ограничены, авторизация остаётся обязательной.

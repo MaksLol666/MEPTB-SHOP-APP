@@ -61,6 +61,18 @@ class ShopTest(unittest.IsolatedAsyncioTestCase):
         status,result=await self.req("POST","/api/checkout",uid,{"email":"buyer@gmail.com"})
         self.assertEqual(status,200,result)
         return result
+    async def test_web_server_health_and_nonblocking_boot(self):
+        r=await self.client.get("/health")
+        self.assertEqual(await r.json(),{"ok":True,"version":main.APP_VERSION})
+        r=await self.client.get("/")
+        source=await r.text()
+        self.assertEqual(r.status,200)
+        self.assertIn("no-store",r.headers["Cache-Control"])
+        self.assertNotIn('<script src="https://telegram.org/js/telegram-web-app.js"></script>',source)
+        self.assertIn('script.async=true',source)
+        self.assertIn('retryBoot',source)
+        self.assertIn('boot();',source)
+
     async def test_auth_cart_and_invalid_payload(self):
         r=await self.client.get("/api/catalog");self.assertEqual(r.status,401)
         self.assertEqual((await self.cart([{"product_id":self.pid,"quantity":1}]))[0],200)
