@@ -96,7 +96,7 @@ The initial Brawl Stars and OpenAI catalogs are seeded automatically. Their cate
 ## Regression checks
 Run `python -m unittest discover -s tests -v` after installing the dependencies. Tests use an isolated temporary database and mock Telegram messages. They cover authentication, shared cart, checkout and cancellation, top-up idempotency, review publishing, and statistics reset. No live orders or users are modified.
 
-Stock value -1 means sold out; 0 remains unlimited. Admins can view hidden/sold-out items, change visibility, and replenish them without creating a new product. Gmail is for order-related contact only; never request or forward passwords or verification codes.
+Stock value -1 means sold out; 0 remains unlimited. Admins can view hidden/sold-out items, change visibility, and replenish them without creating a new product. Email is for order-related delivery only; never request or forward passwords or verification codes.
 
 ## Product quantity and commission settings
 Mini App → Управление магазином → Товары → Добавить / Изменить:
@@ -108,3 +108,30 @@ Mini App → Управление магазином → Товары → Доб
 Existing products keep their prior behavior: minimum 1, maximum 99, commission enabled. The database migrates existing cart rows and product settings without touching orders, users or balances. Admins can choose the quantity policies freely. No new catalogs or products are added by this upgrade.
 Polling buyers can enter an exact quantity or use +/- and remove controls. The Mini App and polling checkout revalidate stock and limits; the new clients verify the displayed cart and amount before debit. /productlimits ID MIN MAX COMMISSION (0/1) changes these settings in the polling admin.
 Independent Telegram custom emoji: ✈️, 🌟 and 🔔 use their configured IDs for button and HTML text rendering.
+
+### Order delivery
+
+At checkout, the buyer selects email or Telegram and enters the recipient's
+address or username (including a friend's username for a gift). This is
+available in both the Mini App and the polling bot. The polling bot asks for
+explicit confirmation before debiting the buyer's balance. The selected
+destination is recorded on the order, in the buyer's order history, and in
+the administrator's order notification and order list. Existing orders keep
+their original email. Recipient format is validated, but account ownership
+and deliverability are not verified; fulfillment is still done by the shop
+administrator, not by an automatic Telegram message or email sender.
+
+### Editing the existing catalog
+
+In the Mini App, use the admin tabs Catalogs, Categories or Products and tap
+Edit. The prefilled form updates the existing entry by ID, without recreating
+it. Category and product forms allow selecting the parent catalog/category.
+The existing photo, price, stock and order limits are preserved if unchanged.
+
+Polling administration also supports:
+- `/editcatalog ID | title | emoji`
+- `/editcategory ID | title | emoji | catalog ID`
+- `/editproduct ID | title | price | stock | description | category ID | min | max | commission (0/1) | visibility (0/1)`
+
+Use `~` for fields to leave unchanged, or `-` to clear the product description.
+Use `/list` to find IDs. Product titles can include emoji.

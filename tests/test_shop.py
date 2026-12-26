@@ -284,4 +284,70 @@ class ShopTest(unittest.IsolatedAsyncioTestCase):
         out=main.premium_text("🛍️")
         self.assertEqual(out.count("<tg-emoji "),1)
 
+    async def test_delivery_recipient_validation_and_admin_history(self):
+        items=[{"product_id":self.pid,"quantity":1}]
+        await self.cart(items)
+        with main.db() as c:c.execute("UPDATE users SET balance=100 WHERE id=42")
+        for payload in ([],{"delivery_method":"fax","email":"a@example.com"},{"delivery_method":"telegram","recipient_username":"https://t.me/friend"},{"delivery_method":"telegram","email":"buyer@gmail.com"},{"delivery_method":"email","email":"bad@domain"},{"delivery_method":"telegram","recipient_username":12345}):
+            self.assertEqual((await self.req("POST","/api/checkout",body=payload))[0],400)
+            self.assertEqual(self.balance(),100)
+        status,result=await self.req("POST","/api/checkout",body={"delivery_method":"telegram","recipient_username":"GiftFriend","expected_items":items,"expected_total":14.69})
+        self.assertEqual(status,200,result)
+        self.assertEqual(self.balance(),85.31)
+        self.assertIn("@GiftFriend",self.send.call_args.args[1])
+        self.assertIn("Username покупателя: @user",self.send.call_args.args[1])
+        for url,uid in (("/api/account",42),("/api/admin/orders",999)):
+            _,history=await self.req("GET",url,uid)
+            order=history["orders"][0]
+            self.assertEqual((order["delivery_method"],order["recipient_username"],order["email"]),("telegram","@GiftFriend",""))
+        _,other=await self.req("GET","/api/account",43)
+        self.assertEqual(other["orders"],[])
+        await self.cart([{"product_id":self.second,"quantity":1}])
+        status,result=await self.req("POST","/api/checkout",body={"delivery_method":"email","email":"Gift+test@Example.org"})
+        self.assertEqual(status,200,result)
+        _,history=await self.req("GET","/api/account")
+        self.assertEqual((history["orders"][0]["email"],history["orders"][0]["recipient_username"]),("Gift+test@example.org",""))
+
+    async def test_delivery_migration_preserves_email(self):
+        order=await self.buy(1)
+        with main.db() as c:
+            c.execute("ALTER TABLE orders DROP COLUMN delivery_method")
+            c.execute("ALTER TABLE orders DROP COLUMN recipient_username")
+        main.init();main.init()
+        _,history=await self.req("GET","/api/account")
+        self.assertEqual(history["orders"][0]["id"],order["order_id"])
+        self.assertEqual(history["orders"][0]["email"],"buyer@gmail.com")
+        self.assertEqual(history["orders"][0]["delivery_method"],"email")
+        self.assertEqual(history["orders"][0]["recipient_username"],"")
+
+    async def test_polling_delivery_confirmation_stale_and_duplicate(self):
+        await self.cart([{"product_id":self.pid,"quantity":1}])
+        with main.db() as c:c.execute("UPDATE users SET balance=100 WHERE id=42")
+        user=SimpleNamespace(id=42,username="buyer",full_name="Buyer")
+        q=SimpleNamespace(from_user=user,message=SimpleNamespace(answer=AsyncMock()),answer=AsyncMock(),data="pollcheckout")
+        self.addCleanup(main.clear_input,42)
+        await main.polling_checkout(q)
+        self.assertEqual(self.balance(),100)
+        first=q.message.answer.call_args.kwargs["reply_markup"].inline_keyboard
+        q.data=first[1][0].callback_data
+        await main.polling_delivery_choice(q)
+        m=SimpleNamespace(from_user=user,chat=SimpleNamespace(type="private"),text="invalid user",answer=AsyncMock())
+        await main.support_messages(m)
+        self.assertIn(42,main.POLL_RECIPIENT_INPUT)
+        m.text="@gift_friend";await main.support_messages(m)
+        old=m.answer.call_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+        self.assertEqual(self.balance(),100)
+        q.data=first[0][0].callback_data;await main.polling_delivery_choice(q)
+        m.text="gift@example.org";await main.support_messages(m)
+        pay=m.answer.call_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+        q.data=old;await main.polling_checkout_confirm(q)
+        self.assertEqual(self.balance(),100)
+        q.data=pay;await main.polling_checkout_confirm(q)
+        self.assertEqual(self.balance(),85.31)
+        q.data=pay;await main.polling_checkout_confirm(q)
+        self.assertEqual(self.balance(),85.31)
+        _,history=await self.req("GET","/api/account")
+        self.assertEqual(len(history["orders"]),1)
+        self.assertEqual(history["orders"][0]["email"],"gift@example.org")
+
 if __name__=="__main__":unittest.main()

@@ -18,7 +18,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261226-1"
+APP_VERSION="20261226-2"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -174,7 +174,7 @@ def init():
         had_shared_cart=bool(c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cart_items'").fetchone())
         c.executescript("""
         CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT,name TEXT,banned INTEGER DEFAULT 0,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-        CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'new',total REAL NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,admin_note TEXT DEFAULT '',email TEXT DEFAULT '',FOREIGN KEY(user_id) REFERENCES users(id));
+        CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'new',total REAL NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,admin_note TEXT DEFAULT '',email TEXT DEFAULT '',delivery_method TEXT NOT NULL DEFAULT 'email',recipient_username TEXT NOT NULL DEFAULT '',FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS order_items(id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL,product_id INTEGER NOT NULL,title TEXT NOT NULL,unit_price REAL NOT NULL,quantity INTEGER NOT NULL,line_total REAL NOT NULL,FOREIGN KEY(order_id) REFERENCES orders(id));
         CREATE TABLE IF NOT EXISTS order_reviews(id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL UNIQUE,user_id INTEGER NOT NULL,rating INTEGER NOT NULL,comment TEXT NOT NULL DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(order_id) REFERENCES orders(id));
         CREATE TABLE IF NOT EXISTS balance_transactions(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,amount REAL NOT NULL,type TEXT NOT NULL,description TEXT NOT NULL,order_id INTEGER,created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES users(id));
@@ -206,6 +206,8 @@ def init():
             c.execute("ALTER TABLE order_reviews ADD COLUMN publication_state TEXT NOT NULL DEFAULT 'published'")
         order_cols={row[1] for row in c.execute("PRAGMA table_info(orders)").fetchall()}
         if "email" not in order_cols:c.execute("ALTER TABLE orders ADD COLUMN email TEXT DEFAULT ''")
+        if "delivery_method" not in order_cols:c.execute("ALTER TABLE orders ADD COLUMN delivery_method TEXT NOT NULL DEFAULT 'email'")
+        if "recipient_username" not in order_cols:c.execute("ALTER TABLE orders ADD COLUMN recipient_username TEXT NOT NULL DEFAULT ''")
         c.execute("INSERT OR IGNORE INTO settings VALUES('fee',?)",(os.getenv("COMMISSION_USD","0.90"),))
         c.execute("INSERT OR IGNORE INTO settings VALUES('rate',?)",(os.getenv("USD_RUB_RATE","84.45"),))
         c.execute("INSERT OR IGNORE INTO settings VALUES('rate_updated_at','')")
@@ -526,7 +528,10 @@ def quote_cart(c,uid):
     total=money(sum(Decimal(str(line)) for _,_,_,line in lines))
     return lines,total
 
-def checkout_order(uid,email,expected_items=None,expected_total=None):
+def checkout_order(uid,recipient,expected_items=None,expected_total=None,*,delivery_method="email"):
+    recipient=normalize_recipient(delivery_method,recipient)
+    email=recipient if delivery_method=="email" else ""
+    username=recipient if delivery_method=="telegram" else ""
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         ensure_user_row(c,uid)
@@ -545,7 +550,7 @@ def checkout_order(uid,email,expected_items=None,expected_total=None):
                 raise CartChangedError("Цена заказа изменилась. Обнови корзину и проверь сумму перед оплатой.")
         bal=float(user["balance"] or 0)
         if bal<total:raise ValueError(f"Недостаточно средств. Нужно {total:.2f} ₽, баланс {bal:.2f} ₽.")
-        oid=c.execute("INSERT INTO orders(user_id,status,total,email) VALUES(?,'new',?,?)",(uid,total,email)).lastrowid
+        oid=c.execute("INSERT INTO orders(user_id,status,total,email,delivery_method,recipient_username) VALUES(?,'new',?,?,?,?)",(uid,total,email,delivery_method,username)).lastrowid
         for p,qty,unit,line in lines:
             c.execute("INSERT INTO order_items(order_id,product_id,title,unit_price,quantity,line_total) VALUES(?,?,?,?,?,?)",(oid,p["id"],p["title"],unit,qty,line))
             if p["stock"]!=0:c.execute("UPDATE products SET stock=CASE WHEN stock=? THEN -1 ELSE stock-? END WHERE id=?",(qty,qty,p["id"]))
@@ -555,14 +560,22 @@ def checkout_order(uid,email,expected_items=None,expected_total=None):
         c.execute("DELETE FROM cart_items WHERE user_id=?",(uid,))
     return oid,total,lines
 
-async def notify_order(uid,oid,total,lines,email):
+def delivery_label(method,recipient):
+    return ("✈️ Telegram: " if method=="telegram" else "📧 Email: ")+recipient
+
+def order_delivery(o):
+    method=o["delivery_method"]
+    recipient=o["recipient_username"] if method=="telegram" else o["email"]
+    return delivery_label(method,recipient or "не указан")
+
+async def notify_order(uid,oid,total,lines,recipient,delivery_method="email"):
     if not ADMIN:return
     try:
         user=db_user(uid)
         name=html.escape(user["name"] or "Покупатель")
         username=html.escape("@"+user["username"] if user["username"] else "не указан")
         details="\n".join(f"• {html.escape(p['title'])} × {qty} — {line:.2f} ₽" for p,qty,unit,line in lines)
-        await bot.send_message(ADMIN,f"🛒 <b>НОВЫЙ ЗАКАЗ #{oid}</b>\n\nПокупатель: {name}\n📧 Email: <code>{html.escape(email)}</code>\nUsername: {username}\nTelegram ID: <code>{uid}</code>\n\n{details}\n\n<b>Итого: {total:.2f} ₽</b>\nОплата с баланса. Статус: Новый",parse_mode="HTML")
+        await bot.send_message(ADMIN,f"🛒 <b>НОВЫЙ ЗАКАЗ #{oid}</b>\n\nПокупатель: {name}\n{html.escape(delivery_label(delivery_method,"").strip())} <code>{html.escape(recipient)}</code>\nUsername покупателя: {username}\nTelegram ID: <code>{uid}</code>\n\n{details}\n\n<b>Итого: {total:.2f} ₽</b>\nОплата с баланса. Статус: Новый",parse_mode="HTML")
     except Exception:logging.exception("Order notification failed")
 
 @dp.callback_query(F.data=="pollcheckout")
@@ -573,10 +586,44 @@ async def polling_checkout(q):
         with db() as c:lines,total=quote_cart(c,uid)
     except ValueError as exc:return await q.answer(str(exc),show_alert=True)
     clear_input(uid)
-    POLL_EMAIL_INPUT.add(uid)
-    POLL_CHECKOUT_QUOTES[uid]=([{"product_id":p["id"],"quantity":qty} for p,qty,_,_ in lines],total)
-    await q.message.answer(f"📧 Итого: {total:.2f} ₽. Для оформления отправь Gmail для связи по заказу (например, playername@gmail.com). Никому не передавай пароли или коды подтверждения. /cancel — отменить.")
+    nonce=uuid.uuid4().hex[:12]
+    POLL_CHECKOUT_QUOTES[uid]=([{"product_id":p["id"],"quantity":qty} for p,qty,_,_ in lines],total,nonce)
+    await q.message.answer(f"Итого: {total:.2f} ₽. Куда доставить заказ?",reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📧 На почту",callback_data=f"polldelivery:email:{nonce}")],
+        [InlineKeyboardButton(text="✈️ В Telegram",callback_data=f"polldelivery:telegram:{nonce}")],
+        [InlineKeyboardButton(text="Отмена",callback_data="pollcart")]]))
     await q.answer()
+
+@dp.callback_query(F.data.startswith("polldelivery:"))
+async def polling_delivery_choice(q):
+    uid=q.from_user.id
+    try:_,method,nonce=q.data.split(":",2)
+    except ValueError:return await q.answer("Некорректный способ доставки.",show_alert=True)
+    quote=POLL_CHECKOUT_QUOTES.get(uid)
+    if not quote or quote[2]!=nonce or method not in ("email","telegram"):
+        return await q.answer("Открой корзину и начни оформление заново.",show_alert=True)
+    POLL_RECIPIENT_INPUT[uid]=method
+    POLL_RECIPIENT_CONFIRM.pop(uid,None)
+    prompt=("📧 Введи почту получателя, например player@example.com." if method=="email" else
+            "✈️ Введи @username получателя в Telegram: свой или друга, если это подарок.")
+    await q.message.answer(prompt+"\nПроверь данные. Никому не передавай пароли и коды подтверждения. /cancel — отменить.")
+    await q.answer()
+
+@dp.callback_query(F.data.startswith("pollpay:"))
+async def polling_checkout_confirm(q):
+    uid=q.from_user.id;nonce=q.data.split(":",1)[1]
+    quote=POLL_CHECKOUT_QUOTES.get(uid);pending=POLL_RECIPIENT_CONFIRM.get(uid)
+    if not quote or not pending or pending[2]!=nonce:
+        return await q.answer("Подтверждение устарело. Открой корзину.",show_alert=True)
+    method,recipient,_=pending
+    clear_input(uid)
+    try:
+        oid,total,lines=checkout_order(uid,recipient,quote[0],quote[1],delivery_method=method)
+    except ValueError as exc:return await q.answer(str(exc),show_alert=True)
+    try:await q.answer("Заказ оформлен")
+    except Exception:logging.exception("Could not acknowledge paid order")
+    await notify_order(uid,oid,total,lines,recipient,method)
+    await q.message.answer(f"✅ Заказ #{oid} оформлен! Сумма: {total:.2f} ₽.\n{delivery_label(method,recipient)}")
 
 @dp.callback_query(F.data=="favorites")
 async def polling_favorites(q):
@@ -606,7 +653,8 @@ async def polling_fav_add(q):
 REVIEW_INPUT={}
 def clear_input(uid):
     TOPUP_INPUT.discard(uid)
-    POLL_EMAIL_INPUT.discard(uid)
+    POLL_RECIPIENT_INPUT.pop(uid,None)
+    POLL_RECIPIENT_CONFIRM.pop(uid,None)
     POLL_QUANTITY_INPUT.pop(uid,None)
     POLL_CHECKOUT_QUOTES.pop(uid,None)
     REVIEW_INPUT.pop(uid,None)
@@ -696,9 +744,9 @@ async def polling_review_skip(q):
 @dp.callback_query(F.data=="myorders")
 async def polling_my_orders(q):
     with db() as c:
-        orders=c.execute("SELECT id,status,total,created_at FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 20",(q.from_user.id,)).fetchall()
+        orders=c.execute("SELECT id,status,total,created_at,email,delivery_method,recipient_username FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 20",(q.from_user.id,)).fetchall()
     labels={"new":"Новый","processing":"В работе","executing":"Выполняется","completed":"Выполнен","cancelled":"Отменён"}
-    text="📦 <b>Мои покупки</b>\n"+"\n".join(f"#{o['id']} · {labels.get(o['status'],o['status'])} · {o['total']:.2f} ₽ · {o['created_at']}" for o in orders) if orders else "📦 <b>Мои покупки</b>\nПокупок пока нет."
+    text="📦 <b>Мои покупки</b>\n"+"\n".join(f"#{o['id']} · {labels.get(o['status'],o['status'])} · {o['total']:.2f} ₽ · {o['created_at']}\n{html.escape(order_delivery(o)[:90])}" for o in orders) if orders else "📦 <b>Мои покупки</b>\nПокупок пока нет."
     await q.message.edit_text(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⬅️ Главное меню",callback_data="home")]]),parse_mode="HTML")
     await q.answer()
 
@@ -725,12 +773,28 @@ async def polling_balance(q):
     await q.answer()
 
 TOPUP_INPUT=set()
-POLL_EMAIL_INPUT=set()
+POLL_RECIPIENT_INPUT={}
+POLL_RECIPIENT_CONFIRM={}
 POLL_QUANTITY_INPUT={}
 POLL_CHECKOUT_QUOTES={}
 
-def valid_gmail(value):
-    return bool(re.fullmatch(r'[a-z0-9][a-z0-9._%+-]{0,63}@gmail\.com',str(value or '').strip().lower()))
+def normalize_recipient(method,value):
+    if not isinstance(value,str):
+        raise ValueError("Укажи получателя заказа.")
+    value=value.strip()
+    if method=="email":
+        local,sep,domain=value.rpartition("@")
+        if (len(value)>254 or not sep or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._%+!-]{0,63}",local)
+            or ".." in local or local.endswith(".") or not re.fullmatch(r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}",domain)):
+            raise ValueError("Укажи корректную почту, например player@example.com.")
+        return local+"@"+domain.lower()
+    if method=="telegram":
+        username=value.removeprefix("@")
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}",username):
+            raise ValueError("Укажи Telegram username, например @player123.")
+        return "@"+username
+    raise ValueError("Выбери способ доставки: почта или Telegram.")
+
 @dp.callback_query(F.data=="topup_start")
 async def polling_topup_start(q):
     clear_input(q.from_user.id)
@@ -846,7 +910,7 @@ def args(m):
 
 async def show_admin_help(m, admin_id):
     if not isadmin(admin_id): return
-    await m.answer("🛠 <b>Панель управления MËPTB Shop</b>\n\n<b>КАТАЛОГ И ТОВАРЫ</b>\n/list — показать ID каталогов, категорий и товаров.\n/addcatalog Название | 🎮 — создать новый каталог.\n/addcategory ID_каталога | Название | 📁 — добавить категорию внутрь каталога.\n/addproduct ID_категории | Название | цена | остаток | описание — добавить товар текстом. Обычно удобнее создавать товары в Mini App.\n/productlimits ID мин макс комиссия — изменить лимиты и комиссию (0=без комиссии, 1=с комиссией, макс 0=без лимита).\n\nПорядок создания: /addcatalog → /list (узнать ID каталога) → /addcategory ID_каталога | Название → /list (узнать ID категории).\n/deleteproduct ID_товара — скрыть товар из магазина (не стирает его из базы).\n\n<b>ПОКУПАТЕЛИ</b>\n/ban ID_пользователя — закрыть пользователю доступ к магазину.\n/unban ID_пользователя — вернуть доступ.\n\n<b>ЦЕНЫ</b>\n/setcommission 0.90 — изменить комиссию в долларах.\n/setrate 90.50 — вручную задать USD/RUB до следующего успешного обновления от ЦБ.\n\n<b>ПОДДЕРЖКА</b>\nПокупатель нажимает «Поддержка» и пишет боту. Чтобы ответить, нажми «Ответить» на пересланном сообщении покупателя и отправь ответ.\n/closeticket ID_пользователя — закрыть обращение.\n/reply ID_пользователя текст — запасной способ отправить текстовый ответ.\n/stats — статистика магазина.\n/broadcast ТЕКСТ — рассылка всем пользователям.\n/orderstatus ID processing|executing|completed|cancelled — статус заказа.\n\nКоманды доступны только главному администратору (ADMIN_ID).",parse_mode="HTML")
+    await m.answer("🛠 <b>Панель управления MËPTB Shop</b>\n\n<b>КАТАЛОГ И ТОВАРЫ</b>\n/list — показать ID каталогов, категорий и товаров.\n/addcatalog Название | 🎮 — создать новый каталог.\n/addcategory ID_каталога | Название | 📁 — добавить категорию внутрь каталога.\n/addproduct ID_категории | Название | цена | остаток | описание — добавить товар текстом. Обычно удобнее создавать товары в Mini App.\n/editcatalog ID | название | эмодзи — изменить каталог.\n/editcategory ID | название | эмодзи | ID каталога — изменить категорию.\n/editproduct ID | название | цена | остаток | описание — изменить товар. ~ — пропустить поле (и оставить старое значение).\n/productlimits ID мин макс комиссия — изменить лимиты и комиссию (0=без комиссии, 1=с комиссией, макс 0=без лимита).\n\nПорядок создания: /addcatalog → /list (узнать ID каталога) → /addcategory ID_каталога | Название → /list (узнать ID категории).\n/deleteproduct ID_товара — скрыть товар из магазина (не стирает его из базы).\n\n<b>ПОКУПАТЕЛИ</b>\n/ban ID_пользователя — закрыть пользователю доступ к магазину.\n/unban ID_пользователя — вернуть доступ.\n\n<b>ЦЕНЫ</b>\n/setcommission 0.90 — изменить комиссию в долларах.\n/setrate 90.50 — вручную задать USD/RUB до следующего успешного обновления от ЦБ.\n\n<b>ПОДДЕРЖКА</b>\nПокупатель нажимает «Поддержка» и пишет боту. Чтобы ответить, нажми «Ответить» на пересланном сообщении покупателя и отправь ответ.\n/closeticket ID_пользователя — закрыть обращение.\n/reply ID_пользователя текст — запасной способ отправить текстовый ответ.\n/stats — статистика магазина.\n/broadcast ТЕКСТ — рассылка всем пользователям.\n/orderstatus ID processing|executing|completed|cancelled — статус заказа.\n\nКоманды доступны только главному администратору (ADMIN_ID).",parse_mode="HTML")
 
 @dp.message(Command("admin"))
 async def admin_command(m):
@@ -907,6 +971,40 @@ async def addproduct(m):
         await m.answer("Товар добавлен в общий каталог.")
     except (ValueError,sqlite3.IntegrityError):
         await m.answer("Проверь поля и ID категории.")
+
+async def polling_edit_record(m,editor,fields,usage):
+    if not isadmin(m.from_user.id):return
+    values=args(m)
+    if len(values)<2 or len(values)>len(fields):return await m.answer(usage)
+    try:
+        body={fields[0]:values[0]}
+        for key,value in zip(fields[1:],values[1:]):
+            if not value or value=="~":continue
+            if key=="commission_enabled":value=strict_int(value,"Комиссия")
+            if key=="active":
+                if value not in ("0","1"):raise ValueError("Видимость: 1 — показать, 0 — скрыть.")
+                value=value=="1"
+            if key=="description" and value=="-":value=""
+            body[key]=value
+        if len(body)<2:return await m.answer(usage)
+        editor(body)
+    except (ValueError,TypeError,OverflowError) as exc:return await m.answer(str(exc))
+    await m.answer("✅ Изменения сохранены.")
+
+@dp.message(Command("editcatalog"))
+async def editcatalog(m):
+    await polling_edit_record(m,edit_catalog_record,["catalog_id","title","emoji"],
+        "Формат: /editcatalog ID | название | эмодзи. ~ — оставить поле без изменений.")
+
+@dp.message(Command("editcategory"))
+async def editcategory(m):
+    await polling_edit_record(m,edit_category_record,["category_id","title","emoji","catalog_id"],
+        "Формат: /editcategory ID | название | эмодзи | ID каталога. ~ — оставить поле без изменений.")
+
+@dp.message(Command("editproduct"))
+async def editproduct(m):
+    await polling_edit_record(m,edit_product_record,["product_id","title","price","stock","description","category_id","min_quantity","max_quantity","commission_enabled","active"],
+        "Формат: /editproduct ID | название (можно с эмодзи) | цена | остаток | описание | ID категории | мин. | макс. | комиссия (0/1) | видимость (0/1). ~ — оставить поле, - в описании — очистить.")
 
 @dp.message(Command("productlimits"))
 async def edit_product_limits(m):
@@ -1059,22 +1157,24 @@ async def support_messages(m):
             logging.exception("Could not publish polling review")
             REVIEW_INPUT.pop(m.from_user.id,None)
             return await m.answer(str(exc) if isinstance(exc,ValueError) else "Не удалось отправить отзыв. Попробуй позже.")
-    if m.from_user.id in POLL_EMAIL_INPUT and m.text and not m.text.startswith("/"):
-        uid=m.from_user.id
-        email=m.text.strip().lower()
-        if blocked(uid):
+    if uid in POLL_RECIPIENT_INPUT:
+        if not m.text or m.text.startswith("/"):return
+        method=POLL_RECIPIENT_INPUT[uid]
+        quote=POLL_CHECKOUT_QUOTES.get(uid)
+        if not quote:
             clear_input(uid)
-            return await m.answer("Доступ ограничен.")
-        if not valid_gmail(email):return await m.answer("❌ Нужен корректный Gmail для связи по заказу. Например: playername@gmail.com.")
-        POLL_EMAIL_INPUT.discard(uid)
-        quote=POLL_CHECKOUT_QUOTES.pop(uid,None)
-        if quote is None:return await m.answer("Открой корзину и начни оформление заново.")
-        try:
-            oid,total,lines=checkout_order(uid,email,*quote)
-        except ValueError as exc:
-            return await m.answer(str(exc))
-        await notify_order(uid,oid,total,lines,email)
-        return await m.answer(f"✅ Заказ #{oid} оформлен! Сумма: {total:.2f} ₽.")
+            return await m.answer("Открой корзину и начни оформление заново.")
+        try:recipient=normalize_recipient(method,m.text)
+        except ValueError as exc:return await m.answer(str(exc)+" /cancel — отменить.")
+        POLL_RECIPIENT_INPUT.pop(uid,None)
+        nonce=uuid.uuid4().hex[:12]
+        POLL_RECIPIENT_CONFIRM[uid]=(method,recipient,nonce)
+        return await m.answer(f"Проверь получателя перед оплатой:\n{delivery_label(method,recipient)}\nИтого: {quote[1]:.2f} ₽.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Оплатить с баланса",callback_data=f"pollpay:{nonce}")],
+            [InlineKeyboardButton(text="Изменить получателя",callback_data=f"polldelivery:{method}:{quote[2]}")],
+            [InlineKeyboardButton(text="Отмена",callback_data="pollcart")]]))
+    if uid in POLL_RECIPIENT_CONFIRM and m.text and not m.text.startswith("/"):
+        return await m.answer("Подтверди оплату кнопкой выше, измени получателя или отправь /cancel.")
     if isadmin(m.from_user.id):
         if not m.reply_to_message:
             return
@@ -1152,7 +1252,7 @@ async def api_account(req):
     with db() as c:
         ensure_user_row(c,uid)
         user=c.execute("SELECT balance FROM users WHERE id=?",(uid,)).fetchone()
-        orders=[dict(x) for x in c.execute("SELECT id,status,total,created_at FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 30",(uid,)).fetchall()]
+        orders=[dict(x) for x in c.execute("SELECT id,status,total,created_at,email,delivery_method,recipient_username FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 30",(uid,)).fetchall()]
         tx=[dict(x) for x in c.execute("SELECT id,amount,type,description,created_at FROM balance_transactions WHERE user_id=? ORDER BY id DESC LIMIT 50",(uid,)).fetchall()]
         topups=[dict(x) for x in c.execute("SELECT id,amount,status,created_at FROM topup_requests WHERE user_id=? ORDER BY id DESC LIMIT 20",(uid,)).fetchall()]
     return web.json_response({"balance":float(user["balance"] or 0),"orders":orders,"transactions":tx,"topups":topups})
@@ -1209,12 +1309,14 @@ async def api_checkout(req):
     if blocked(uid):return web.json_response({"message":"Доступ ограничен."},status=403)
     try:
         body=await req.json()
-        email=str(body.get("email","")).strip().lower()
-        if not valid_gmail(email):raise ValueError("Укажи корректный Gmail для связи по заказу.")
+        if not isinstance(body,dict):raise ValueError("Некорректные данные заказа.")
+        method=body.get("delivery_method","email")
+        if method not in ("email","telegram"):raise ValueError("Выбери способ доставки: почта или Telegram.")
+        recipient=normalize_recipient(method,body.get("recipient_username" if method=="telegram" else "email",""))
         if ("expected_items" in body)!=("expected_total" in body) or ("expected_items" in body and (body["expected_items"] is None or body["expected_total"] is None)):
             raise ValueError("Обнови корзину перед оплатой.")
-        oid,total,lines=checkout_order(uid,email,body.get("expected_items"),body.get("expected_total"))
-        await notify_order(uid,oid,total,lines,email)
+        oid,total,lines=checkout_order(uid,recipient,body.get("expected_items"),body.get("expected_total"),delivery_method=method)
+        await notify_order(uid,oid,total,lines,recipient,method)
         return web.json_response({"ok":True,"order_id":oid,"total":total})
     except CartChangedError as e:return web.json_response({"message":str(e)},status=409)
     except (ValueError,TypeError) as e:return web.json_response({"message":str(e)},status=400)
@@ -1608,80 +1710,94 @@ async def api_create_category(req):
         logging.exception("Could not create category")
         return web.json_response({"message":"Не удалось создать категорию."},status=500)
 
-async def api_update_catalog(req):
+class CatalogEditError(ValueError):
+    def __init__(self,message,status=400):
+        super().__init__(message)
+        self.status=status
+
+def positive_edit_id(value,label):
+    ident=strict_int(value,label)
+    if not 0<ident<=2**63-1:raise CatalogEditError(f"{label}: неверный ID.")
+    return ident
+
+def edit_catalog_record(body):
+    catalog_id=positive_edit_id(body.get("catalog_id",0),"Каталог")
+    try:
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row=c.execute("SELECT * FROM catalogs WHERE id=?",(catalog_id,)).fetchone()
+            if not row:raise CatalogEditError("Каталог не найден.",404)
+            title=str(body.get("title",row["title"])).strip()
+            emoji=str(body.get("emoji",row["emoji"] or "🎮")).strip() or "🎮"
+            if not 1<=len(title)<=60:raise ValueError("Название каталога: от 1 до 60 символов.")
+            if len(emoji)>16:raise ValueError("Слишком длинный значок.")
+            c.execute("UPDATE catalogs SET title=?,emoji=? WHERE id=?",(title,emoji,catalog_id))
+    except sqlite3.IntegrityError:raise CatalogEditError("Каталог с таким названием уже существует.",409)
+    return {"ok":True,"catalog_id":catalog_id}
+
+def edit_category_record(body):
+    category_id=positive_edit_id(body.get("category_id",0),"Категория")
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row=c.execute("SELECT * FROM categories WHERE id=?",(category_id,)).fetchone()
+        if not row:raise CatalogEditError("Категория не найдена.",404)
+        catalog_id=positive_edit_id(body.get("catalog_id",row["catalog_id"]),"Каталог")
+        title=str(body.get("title",row["title"])).strip()
+        emoji=str(body.get("emoji",row["emoji"] or "📁")).strip() or "📁"
+        if not 1<=len(title)<=60:raise ValueError("Название категории: от 1 до 60 символов.")
+        if len(emoji)>16:raise ValueError("Слишком длинный значок.")
+        if not c.execute("SELECT id FROM catalogs WHERE id=?",(catalog_id,)).fetchone():raise CatalogEditError("Каталог не найден.",404)
+        c.execute("UPDATE categories SET catalog_id=?,title=?,emoji=? WHERE id=?",(catalog_id,title,emoji,category_id))
+    return {"ok":True,"category_id":category_id}
+
+def edit_product_record(body):
+    product_id=positive_edit_id(body.get("product_id",0),"Товар")
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        existing=c.execute("SELECT * FROM products WHERE id=?",(product_id,)).fetchone()
+        if not existing:raise CatalogEditError("Товар не найден.",404)
+        category_id=positive_edit_id(body.get("category_id",existing["category_id"]),"Категория")
+        title=str(body.get("title",existing["title"])).strip()
+        description=str(body.get("description",existing["description"] or "")).strip()
+        price=float(str(body.get("price",existing["price"])).replace(",","."))
+        stock=strict_int(body.get("stock",existing["stock"]),"Остаток")
+        if not 1<=len(title)<=100:raise ValueError("Название должно содержать от 1 до 100 символов.")
+        if len(description)>1500:raise ValueError("Описание слишком длинное (максимум 1500 символов).")
+        if not math.isfinite(price) or price<0:raise ValueError("Цена должна быть неотрицательным числом.")
+        if not -1<=stock<=2**63-1:raise ValueError("Остаток должен быть -1 (нет в наличии), 0 (безлимит) или положительным числом.")
+        active=body.get("active",bool(existing["active"]))
+        if type(active) is not bool:raise ValueError("Некорректная видимость товара.")
+        minimum,maximum,enabled=product_policy(body,existing)
+        if not c.execute("SELECT id FROM categories WHERE id=?",(category_id,)).fetchone():raise CatalogEditError("Выбранная категория не найдена.",404)
+        image_url=str(body.get("image_url",existing["image_url"] or "")).strip()
+        if "image_url" in body and image_url and (len(image_url)>1000 or not (image_url.startswith("https://") or (image_url.startswith("/media/") and Path(image_url).name==image_url.removeprefix("/media/")))):
+            raise ValueError("Некорректный адрес изображения.")
+        c.execute("UPDATE products SET category_id=?,title=?,description=?,price=?,stock=?,image_url=?,min_quantity=?,max_quantity=?,commission_enabled=?,active=? WHERE id=?",
+                  (category_id,title,description,money(price),stock,image_url,minimum,maximum,enabled,int(active),product_id))
+    return {"ok":True,"product_id":product_id}
+
+async def edit_catalog_api(req,editor):
     uid=verified_user(req)
     if uid is None:return web.json_response({"message":"Не удалось проверить Telegram."},status=401)
     if not isadmin(uid):return web.json_response({"message":"Недостаточно прав."},status=403)
-    try:
-        body=await req.json();catalog_id=int(body.get("catalog_id",0));title=str(body.get("title","")).strip();emoji=str(body.get("emoji","🎮")).strip() or "🎮"
-        if catalog_id<=0 or not 1<=len(title)<=60:raise ValueError("Название каталога: от 1 до 60 символов.")
-        if len(emoji)>16:raise ValueError("Слишком длинный значок.")
-        with db() as c:
-            cur=c.execute("UPDATE catalogs SET title=?,emoji=? WHERE id=?",(title,emoji,catalog_id))
-            if not cur.rowcount:return web.json_response({"message":"Каталог не найден."},status=404)
-        return web.json_response({"ok":True})
-    except sqlite3.IntegrityError:return web.json_response({"message":"Каталог с таким названием уже существует."},status=409)
-    except (ValueError,TypeError) as exc:return web.json_response({"message":str(exc)},status=400)
-
-async def api_update_category(req):
-    uid=verified_user(req)
-    if uid is None:return web.json_response({"message":"Не удалось проверить Telegram."},status=401)
-    if not isadmin(uid):return web.json_response({"message":"Недостаточно прав."},status=403)
-    try:
-        body=await req.json();category_id=int(body.get("category_id",0));catalog_id=int(body.get("catalog_id",0));title=str(body.get("title","")).strip();emoji=str(body.get("emoji","📁")).strip() or "📁"
-        if category_id<=0 or not 1<=len(title)<=60:raise ValueError("Название категории: от 1 до 60 символов.")
-        if len(emoji)>16:raise ValueError("Слишком длинный значок.")
-        with db() as c:
-            if not c.execute("SELECT id FROM catalogs WHERE id=?",(catalog_id,)).fetchone():return web.json_response({"message":"Каталог не найден."},status=404)
-            cur=c.execute("UPDATE categories SET catalog_id=?,title=?,emoji=? WHERE id=?",(catalog_id,title,emoji,category_id))
-            if not cur.rowcount:return web.json_response({"message":"Категория не найдена."},status=404)
-        return web.json_response({"ok":True})
-    except (ValueError,TypeError) as exc:return web.json_response({"message":str(exc)},status=400)
-
-async def api_update_product(req):
-    uid=verified_user(req)
-    if uid is None:
-        return web.json_response({"message":"Не удалось проверить Telegram."},status=401)
-    if not isadmin(uid):
-        return web.json_response({"message":"Недостаточно прав."},status=403)
     try:
         body=await req.json()
-        product_id=int(body.get("product_id",0))
-        category_id=int(body.get("category_id",0))
-        title=str(body.get("title","")).strip()
-        description=str(body.get("description","")).strip()
-        price=float(str(body.get("price","")).replace(",","."))
-        stock=strict_int(body.get("stock",0),"Остаток")
-        if product_id<=0: raise ValueError("Не указан товар.")
-        if not 1<=len(title)<=100: raise ValueError("Название должно содержать от 1 до 100 символов.")
-        if len(description)>1500: raise ValueError("Описание слишком длинное (максимум 1500 символов).")
-        if not math.isfinite(price) or price<0: raise ValueError("Цена должна быть неотрицательным числом.")
-        if stock < -1: raise ValueError("Остаток должен быть -1 (нет в наличии), 0 (безлимит) или положительным числом.")
-        active=body.get("active")
-        if active is not None and type(active) is not bool:raise ValueError("Некорректная видимость товара.")
-        with db() as c:
-            existing=c.execute("SELECT * FROM products WHERE id=?",(product_id,)).fetchone()
-            if not existing:
-                return web.json_response({"message":"Товар не найден."},status=404)
-            minimum,maximum,enabled=product_policy(body,existing)
-            if not c.execute("SELECT id FROM categories WHERE id=?",(category_id,)).fetchone():
-                return web.json_response({"message":"Выбранная категория не найдена."},status=400)
-            c.execute("UPDATE products SET min_quantity=?,max_quantity=?,commission_enabled=? WHERE id=?",(minimum,maximum,enabled,product_id))
-            if active is not None:
-                c.execute("UPDATE products SET active=? WHERE id=?",(int(active),product_id))
-            if "image_url" in body:
-                image_url=str(body.get("image_url","")).strip()
-                if image_url and (len(image_url)>1000 or not (image_url.startswith("https://") or (image_url.startswith("/media/") and Path(image_url).name==image_url.removeprefix("/media/")))):
-                    raise ValueError("Некорректный адрес изображения.")
-                c.execute("UPDATE products SET category_id=?,title=?,description=?,price=?,stock=?,image_url=? WHERE id=?",(category_id,title,description,money(price),stock,image_url,product_id))
-            else:
-                c.execute("UPDATE products SET category_id=?,title=?,description=?,price=?,stock=? WHERE id=?",(category_id,title,description,money(price),stock,product_id))
-        return web.json_response({"ok":True,"product_id":product_id})
-    except (ValueError,TypeError) as exc:
-        return web.json_response({"message":str(exc) or "Проверь введённые данные."},status=400)
+        if not isinstance(body,dict):raise ValueError("Некорректные данные.")
+        return web.json_response(editor(body))
+    except CatalogEditError as exc:return web.json_response({"message":str(exc)},status=exc.status)
+    except (ValueError,TypeError,OverflowError) as exc:return web.json_response({"message":str(exc) or "Проверь введённые данные."},status=400)
     except Exception:
-        logging.exception("Could not update product")
-        return web.json_response({"message":"Не удалось сохранить изменения товара."},status=500)
+        logging.exception("Could not save edited catalog item")
+        return web.json_response({"message":"Не удалось сохранить изменения."},status=500)
+
+async def api_update_catalog(req):
+    return await edit_catalog_api(req,edit_catalog_record)
+
+async def api_update_category(req):
+    return await edit_catalog_api(req,edit_category_record)
+
+async def api_update_product(req):
+    return await edit_catalog_api(req,edit_product_record)
 
 async def api_create_product(req):
     uid=verified_user(req)
