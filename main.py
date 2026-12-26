@@ -18,7 +18,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261226-5"
+APP_VERSION="20261227-1"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -1657,9 +1657,11 @@ async def api_admin_reset_stats(req):
                 c.execute("INSERT OR IGNORE INTO users(id,username,name,banned,balance) VALUES(?, '', 'Главный администратор',0,0)",(ADMIN,))
             else:
                 c.execute("DELETE FROM users")
-            for table in ("orders","order_items","order_reviews","balance_transactions","topup_requests","referral_rewards","broadcasts","broadcast_logs","tickets","ticket_messages"):
-                c.execute("DELETE FROM sqlite_sequence WHERE name=?",(table,))
-        return web.json_response({"ok":True,"message":"Пользователи и статистика очищены. Каталог и товары сохранены."})
+            # Keep AUTOINCREMENT counters: old Telegram buttons must never refer to a new order/request.
+        for state in (TOPUP_INPUT,DUCKGO_INPUT,POLL_RECIPIENT_INPUT,POLL_RECIPIENT_CONFIRM,
+                      POLL_QUANTITY_INPUT,POLL_CHECKOUT_QUOTES,REVIEW_INPUT):
+            state.clear()
+        return web.json_response({"ok":True,"message":"Пользователи и статистика очищены. Каталог и товары сохранены. Журнал платежей СБП сохранён для защиты от повторного зачисления."})
     except Exception:
         logging.exception("Could not reset shop statistics")
         return web.json_response({"message":"Не удалось очистить статистику."},status=500)

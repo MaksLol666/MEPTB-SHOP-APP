@@ -72,6 +72,14 @@ class ShopTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('script.async=true',source)
         self.assertIn('retryBoot',source)
         self.assertIn('boot();',source)
+        self.assertIn('/assets/sbp.webp',source)
+        image=await self.client.get("/assets/sbp.webp")
+        self.assertEqual(image.status,200)
+        self.assertEqual(image.headers["Content-Type"],"image/webp")
+        content=await image.read()
+        self.assertEqual(content[:4],b"RIFF")
+        self.assertEqual(content[8:12],b"WEBP")
+        self.assertEqual(content,(main.BASE_DIR/"webapp/assets/sbp.webp").read_bytes())
 
     async def test_auth_cart_and_invalid_payload(self):
         r=await self.client.get("/api/catalog");self.assertEqual(r.status,401)
@@ -143,6 +151,22 @@ class ShopTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(c.execute("SELECT count(*) FROM order_reviews").fetchone()[0],0)
             self.assertEqual(c.execute("SELECT count(*) FROM orders").fetchone()[0],0)
             self.assertEqual(c.execute("SELECT count(*) FROM products").fetchone()[0],2)
+        new_order=await self.buy(1)
+        self.assertGreater(new_order["order_id"],oid)
+    async def test_reset_clears_input_and_never_reuses_topup_id(self):
+        _,old=await self.req("POST","/api/topups",body={"amount":25})
+        main.REVIEW_INPUT[42]=(123,5)
+        main.TOPUP_INPUT.add(43)
+        self.addCleanup(main.clear_input,42)
+        self.addCleanup(main.clear_input,43)
+        self.assertEqual((await self.req("POST","/api/admin/reset-stats",999,{"confirm":"RESET_USERS_AND_STATS"}))[0],200)
+        self.assertNotIn(42,main.REVIEW_INPUT)
+        self.assertNotIn(43,main.TOPUP_INPUT)
+        _,new=await self.req("POST","/api/topups",body={"amount":25})
+        self.assertGreater(new["request_id"],old["request_id"])
+        status,_=await self.req("POST","/api/admin/topups/action",999,{"request_id":old["request_id"],"action":"approve"})
+        self.assertNotEqual(status,200)
+        self.assertEqual(self.balance(),0)
     async def test_review_ambiguous_no_duplicate(self):
         order=await self.buy(1)
         oid=order["order_id"]
