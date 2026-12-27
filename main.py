@@ -18,7 +18,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261228-1"
+APP_VERSION="20261228-2"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -186,6 +186,9 @@ def init():
         CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT,name TEXT,banned INTEGER DEFAULT 0,created_at TEXT DEFAULT CURRENT_TIMESTAMP,leaderboard_public INTEGER NOT NULL DEFAULT 0 CHECK(leaderboard_public IN (0,1)));
         CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'new',total REAL NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,admin_note TEXT DEFAULT '',email TEXT DEFAULT '',delivery_method TEXT NOT NULL DEFAULT 'email',recipient_username TEXT NOT NULL DEFAULT '',FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS order_items(id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL,product_id INTEGER NOT NULL,title TEXT NOT NULL,unit_price REAL NOT NULL,quantity INTEGER NOT NULL,line_total REAL NOT NULL,FOREIGN KEY(order_id) REFERENCES orders(id));
+        CREATE TABLE IF NOT EXISTS order_status_events(order_id INTEGER NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(order_id,status),FOREIGN KEY(order_id) REFERENCES orders(id) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS product_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,description TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'new' CHECK(status IN ('new','planned','closed')),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES users(id));
+        CREATE INDEX IF NOT EXISTS product_requests_user_idx ON product_requests(user_id,created_at);
         CREATE TABLE IF NOT EXISTS order_reviews(id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL UNIQUE,user_id INTEGER NOT NULL,rating INTEGER NOT NULL,comment TEXT NOT NULL DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(order_id) REFERENCES orders(id));
         CREATE TABLE IF NOT EXISTS balance_transactions(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,amount REAL NOT NULL,type TEXT NOT NULL,description TEXT NOT NULL,order_id INTEGER,created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS duckgo_payments(
@@ -235,7 +238,16 @@ def init():
         c.execute("INSERT OR IGNORE INTO settings VALUES('rate_updated_at','')")
         c.execute("INSERT OR IGNORE INTO settings VALUES('rate_date','')")
         c.execute("INSERT OR IGNORE INTO settings VALUES('rate_source','CBR')")
-        c.execute("INSERT OR IGNORE INTO settings VALUES('referral_reward_percent','10')")
+        if "express_fee" not in order_cols:c.execute("ALTER TABLE orders ADD COLUMN express_fee REAL NOT NULL DEFAULT 0")
+        # Only known timestamps are migrated; do not fabricate historical intermediate steps.
+        c.execute("INSERT OR IGNORE INTO order_status_events(order_id,status,created_at) SELECT id,'new',created_at FROM orders")
+        c.execute("INSERT OR IGNORE INTO order_status_events(order_id,status,created_at) SELECT id,status,updated_at FROM orders WHERE status!='new'")
+        c.execute("INSERT OR IGNORE INTO settings VALUES('referral_reward_percent','5')")
+        if not c.execute("SELECT 1 FROM settings WHERE key='referral_5_migration'").fetchone():
+            c.execute("UPDATE settings SET value='5' WHERE key='referral_reward_percent'")
+            c.execute("INSERT INTO settings VALUES('referral_5_migration','1')")
+        for key,value in (("shop_status","open"),("shop_status_note",""),("express_enabled","0"),("express_fee","0")):
+            c.execute("INSERT OR IGNORE INTO settings VALUES(?,?)",(key,value))
         c.execute("INSERT OR IGNORE INTO settings VALUES('broadcast_enabled','1')")
         broadcast_cols={row[1] for row in c.execute("PRAGMA table_info(broadcasts)").fetchall()}
         for col in ("photo_url","button_text","button_url"):
@@ -311,6 +323,7 @@ def kb(uid):
     if URL.startswith("https://") and "YOUR-DOMAIN" not in URL:
         rows.append([InlineKeyboardButton(text="Открыть Mini App",web_app=WebAppInfo(url=APP_URL),style="danger",icon_custom_emoji_id="5282843764451195532")])
     rows += [[InlineKeyboardButton(text="Каталог",callback_data="catalogs",icon_custom_emoji_id="5193065010795911968"),InlineKeyboardButton(text="Корзина",callback_data="pollcart",icon_custom_emoji_id="5400090058030075645")],[InlineKeyboardButton(text="Избранное",callback_data="favorites",icon_custom_emoji_id="5337080053119336309"),InlineKeyboardButton(text="Покупки",callback_data="myorders",icon_custom_emoji_id="5381975814415866082")],[InlineKeyboardButton(text="Баланс",callback_data="balance",icon_custom_emoji_id="5231449120635370684"),InlineKeyboardButton(text="Пополнить баланс",callback_data="topup_start",style="success")],[InlineKeyboardButton(text="Рефералы",callback_data="referrals",icon_custom_emoji_id="5260399854500191689"),InlineKeyboardButton(text="Поддержка",callback_data="support",icon_custom_emoji_id="5444965061749644170")]]
+    rows.append([InlineKeyboardButton(text="Статус магазина",callback_data="shop_status"),InlineKeyboardButton(text="Запросить товар",callback_data="product_request")])
     rows.append([InlineKeyboardButton(text="Отзывы",url="https://t.me/MEPTB_SHOP_OTZOV",icon_custom_emoji_id="5271604874419647061")])
     if isadmin(uid):
         rows.append([InlineKeyboardButton(text="Админ-панель",callback_data="admin",icon_custom_emoji_id="5341715473882955310")])
@@ -331,7 +344,7 @@ async def start(m):
         except (ValueError,TypeError):pass
     if blocked(m.from_user.id):
         return await m.answer("⛔ Доступ ограничен.")
-    await m.answer(premium_text("🖤 <b>MËPTB Shop</b>\nИгровые товары и цифровые услуги."),reply_markup=kb(m.from_user.id),parse_mode="HTML")
+    await m.answer(premium_text("🖤 <b>MËPTB Shop</b>\nИгровые товары и цифровые услуги.")+"\n\n"+shop_status_text(),reply_markup=kb(m.from_user.id),parse_mode="HTML")
 
 @dp.message(Command("cancel"))
 async def cancel_input(m):
@@ -352,7 +365,7 @@ async def ident(m):
 @dp.callback_query(F.data=="home")
 async def home(q):
     clear_input(q.from_user.id)
-    await q.message.edit_text(premium_text("🖤 MËPTB Shop"),reply_markup=kb(q.from_user.id),parse_mode="HTML")
+    await q.message.edit_text(premium_text("🖤 MËPTB Shop")+"\n\n"+shop_status_text(),reply_markup=kb(q.from_user.id),parse_mode="HTML")
     await q.answer()
 
 @dp.callback_query(F.data=="catalogs")
@@ -553,7 +566,23 @@ def quote_cart(c,uid):
     total=money(sum(Decimal(str(line)) for _,_,_,line in lines))
     return lines,total
 
-def checkout_order(uid,recipient,expected_items=None,expected_total=None,*,delivery_method="email"):
+SHOP_STATUS_LABELS={"open":"Открыт","busy":"Высокая нагрузка","closed":"Технический перерыв"}
+ORDER_STATUS_LABELS={"new":"Заказ оформлен","processing":"Принят в работу","executing":"Выполняется","completed":"Выполнен","cancelled":"Отменён — средства возвращены"}
+REQUEST_STATUS_LABELS={"new":"На рассмотрении","planned":"Запланирован","closed":"Закрыт"}
+
+def shop_operations(c):
+    settings={r["key"]:r["value"] for r in c.execute("SELECT key,value FROM settings WHERE key IN ('shop_status','shop_status_note','express_enabled','express_fee')")}
+    status=settings.get("shop_status","open")
+    fee=money(settings.get("express_fee","0"))
+    enabled=settings.get("express_enabled")=="1" and fee>0
+    return {"status":status,"label":SHOP_STATUS_LABELS.get(status,"Открыт"),"note":settings.get("shop_status_note",""),
+            "express_enabled":enabled,"express_fee":fee,"express_available":enabled and status!="closed"}
+
+def shop_status_text():
+    with db() as c:ops=shop_operations(c)
+    return "Статус магазина: "+html.escape(ops["label"])+(("\n"+html.escape(ops["note"])) if ops["note"] else "")
+
+def checkout_order(uid,recipient,expected_items=None,expected_total=None,*,delivery_method="email",express=False):
     recipient=normalize_recipient(delivery_method,recipient)
     email=recipient if delivery_method=="email" else ""
     username=recipient if delivery_method=="telegram" else ""
@@ -562,10 +591,17 @@ def checkout_order(uid,recipient,expected_items=None,expected_total=None,*,deliv
         ensure_user_row(c,uid)
         user=c.execute("SELECT balance,banned FROM users WHERE id=?",(uid,)).fetchone()
         if user["banned"]:raise ValueError("Доступ ограничен.")
+        ops=shop_operations(c)
+        if ops["status"]=="closed":raise CartChangedError("Магазин на техническом перерыве. Новые заказы временно недоступны.")
+        if type(express) is not bool:raise ValueError("Некорректный выбор EXPRESS.")
+        if express and not ops["express_available"]:raise CartChangedError("MËPTB EXPRESS сейчас недоступен. Обнови корзину.")
+        express_fee=ops["express_fee"] if express else 0
         try:lines,total=quote_cart(c,uid)
         except ValueError as exc:
             if expected_items is not None:raise CartChangedError(str(exc)) from exc
             raise
+        total=money(Decimal(str(total))+Decimal(str(express_fee)))
+        if express and (expected_items is None or expected_total is None):raise ValueError("Подтверди актуальную стоимость EXPRESS.")
         if expected_items is not None and cart_quantities(expected_items)!={p["id"]:qty for p,qty,_,_ in lines}:
             raise CartChangedError("Корзина изменилась. Обнови её и проверь товары перед оплатой.")
         if expected_total is not None:
@@ -575,7 +611,8 @@ def checkout_order(uid,recipient,expected_items=None,expected_total=None,*,deliv
                 raise CartChangedError("Цена заказа изменилась. Обнови корзину и проверь сумму перед оплатой.")
         bal=float(user["balance"] or 0)
         if bal<total:raise ValueError(f"Недостаточно средств. Нужно {total:.2f} ₽, баланс {bal:.2f} ₽.")
-        oid=c.execute("INSERT INTO orders(user_id,status,total,email,delivery_method,recipient_username) VALUES(?,'new',?,?,?,?)",(uid,total,email,delivery_method,username)).lastrowid
+        oid=c.execute("INSERT INTO orders(user_id,status,total,email,delivery_method,recipient_username,express_fee) VALUES(?,'new',?,?,?,?,?)",(uid,total,email,delivery_method,username,express_fee)).lastrowid
+        c.execute("INSERT INTO order_status_events(order_id,status) VALUES(?,'new')",(oid,))
         for p,qty,unit,line in lines:
             c.execute("INSERT INTO order_items(order_id,product_id,title,unit_price,quantity,line_total) VALUES(?,?,?,?,?,?)",(oid,p["id"],p["title"],unit,qty,line))
             if p["stock"]!=0:c.execute("UPDATE products SET stock=CASE WHEN stock=? THEN -1 ELSE stock-? END WHERE id=?",(qty,qty,p["id"]))
@@ -600,7 +637,11 @@ async def notify_order(uid,oid,total,lines,recipient,delivery_method="email"):
         name=html.escape(user["name"] or "Покупатель")
         username=html.escape("@"+user["username"] if user["username"] else "не указан")
         details="\n".join(f"• {html.escape(p['title'])} × {qty} — {line:.2f} ₽" for p,qty,unit,line in lines)
-        await bot.send_message(ADMIN,f"🛒 <b>НОВЫЙ ЗАКАЗ #{oid}</b>\n\nПокупатель: {name}\n{html.escape(delivery_label(delivery_method,'').strip())} <code>{html.escape(recipient)}</code>\nUsername покупателя: {username}\nTelegram ID: <code>{uid}</code>\n\n{details}\n\n<b>Итого: {total:.2f} ₽</b>\nОплата с баланса. Статус: Новый",parse_mode="HTML")
+        with db() as c:priority=c.execute("SELECT express_fee FROM orders WHERE id=?",(oid,)).fetchone()
+        express_fee=float(priority["express_fee"]) if priority else 0
+        if express_fee:details+=f"\n⚡ MËPTB EXPRESS — {express_fee:.2f} ₽"
+        title="⚡ MËPTB EXPRESS · ПРИОРИТЕТ" if express_fee else "🛒 НОВЫЙ ЗАКАЗ"
+        await bot.send_message(ADMIN,f"<b>{title} #{oid}</b>\n\nПокупатель: {name}\n{html.escape(delivery_label(delivery_method,'').strip())} <code>{html.escape(recipient)}</code>\nUsername покупателя: {username}\nTelegram ID: <code>{uid}</code>\n\n{details}\n\n<b>Итого: {total:.2f} ₽</b>\nОплата с баланса. Статус: Новый",parse_mode="HTML")
     except Exception:logging.exception("Order notification failed")
 
 @dp.callback_query(F.data=="pollcheckout")
@@ -608,16 +649,39 @@ async def polling_checkout(q):
     uid=q.from_user.id;touch(q.from_user)
     if blocked(uid):return await q.answer("Доступ ограничен.",show_alert=True)
     try:
-        with db() as c:lines,total=quote_cart(c,uid)
+        with db() as c:
+            ops=shop_operations(c)
+            if ops["status"]=="closed":raise ValueError("Магазин временно закрыт.")
+            lines,total=quote_cart(c,uid)
     except ValueError as exc:return await q.answer(str(exc),show_alert=True)
     clear_input(uid)
-    nonce=uuid.uuid4().hex[:12]
-    POLL_CHECKOUT_QUOTES[uid]=([{"product_id":p["id"],"quantity":qty} for p,qty,_,_ in lines],total,nonce)
-    await q.message.answer(f"Итого: {total:.2f} ₽. Куда доставить заказ?",reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📧 На почту",callback_data=f"polldelivery:email:{nonce}")],
-        [InlineKeyboardButton(text="✈️ В Telegram",callback_data=f"polldelivery:telegram:{nonce}")],
-        [InlineKeyboardButton(text="Отмена",callback_data="pollcart")]]))
+    await send_polling_checkout_options(q,lines,total,ops,False)
+
+async def send_polling_checkout_options(q,lines,subtotal,ops,express):
+    uid=q.from_user.id;nonce=uuid.uuid4().hex[:12]
+    total=money(Decimal(str(subtotal))+Decimal(str(ops["express_fee"] if express else 0)))
+    POLL_CHECKOUT_QUOTES[uid]=([{"product_id":p["id"],"quantity":qty} for p,qty,_,_ in lines],total,nonce,express)
+    buttons=[[InlineKeyboardButton(text="📧 На почту",callback_data=f"polldelivery:email:{nonce}")],
+             [InlineKeyboardButton(text="✈️ В Telegram",callback_data=f"polldelivery:telegram:{nonce}")]]
+    if ops["express_available"]:
+        buttons.append([InlineKeyboardButton(text="Обычный заказ" if express else f"⚡ MËPTB EXPRESS +{ops['express_fee']:.2f} ₽",callback_data=f"pollexpress:{nonce}")])
+    buttons.append([InlineKeyboardButton(text="Отмена",callback_data="pollcart")])
+    detail=f"\nMËPTB EXPRESS: +{ops['express_fee']:.2f} ₽ · приоритет в очереди, без гарантии срока." if express else ""
+    await q.message.answer(f"Итого: {total:.2f} ₽.{detail}\nКуда доставить заказ?",reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
     await q.answer()
+
+@dp.callback_query(F.data.startswith("pollexpress:"))
+async def polling_express_choice(q):
+    uid=q.from_user.id;quote=POLL_CHECKOUT_QUOTES.get(uid)
+    if not quote or quote[2]!=q.data.split(":",1)[1]:return await q.answer("Начни оформление заново.",show_alert=True)
+    try:
+        with db() as c:
+            ops=shop_operations(c)
+            if not ops["express_available"]:raise ValueError("MËPTB EXPRESS недоступен.")
+            lines,total=quote_cart(c,uid)
+    except ValueError as exc:return await q.answer(str(exc),show_alert=True)
+    express=not quote[3];clear_input(uid)
+    await send_polling_checkout_options(q,lines,total,ops,express)
 
 @dp.callback_query(F.data.startswith("polldelivery:"))
 async def polling_delivery_choice(q):
@@ -643,7 +707,7 @@ async def polling_checkout_confirm(q):
     method,recipient,_=pending
     clear_input(uid)
     try:
-        oid,total,lines=checkout_order(uid,recipient,quote[0],quote[1],delivery_method=method)
+        oid,total,lines=checkout_order(uid,recipient,quote[0],quote[1],delivery_method=method,express=quote[3] if len(quote)>3 else False)
     except ValueError as exc:return await q.answer(str(exc),show_alert=True)
     try:await q.answer("Заказ оформлен")
     except Exception:logging.exception("Could not acknowledge paid order")
@@ -676,7 +740,9 @@ async def polling_fav_add(q):
     await q.answer("Добавлено в избранное.")
 
 REVIEW_INPUT={}
+PRODUCT_REQUEST_INPUT=set()
 def clear_input(uid):
+    PRODUCT_REQUEST_INPUT.discard(uid)
     TOPUP_INPUT.discard(uid)
     DUCKGO_INPUT.discard(uid)
     POLL_RECIPIENT_INPUT.pop(uid,None)
@@ -718,13 +784,14 @@ async def publish_polling_review(user,oid,rating,comment):
     comment=str(comment or "")[:1500]
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
-        order=c.execute("SELECT o.id,o.total,o.status,u.username FROM orders o LEFT JOIN users u ON u.id=o.user_id WHERE o.id=? AND o.user_id=?",(oid,user.id)).fetchone()
+        order=c.execute("SELECT o.id,o.total,o.status,o.express_fee,u.username FROM orders o LEFT JOIN users u ON u.id=o.user_id WHERE o.id=? AND o.user_id=?",(oid,user.id)).fetchone()
         if not order or order["status"]!="completed": raise ValueError("Отзыв доступен только после выполненного заказа.")
         cur=c.execute("INSERT OR IGNORE INTO order_reviews(order_id,user_id,rating,comment,publication_state) VALUES(?,?,?,?,'pending')",(oid,user.id,rating,comment[:1500]))
         if cur.rowcount!=1: raise ValueError("На этот заказ уже оставлен отзыв.")
         items=c.execute("SELECT title,quantity,line_total FROM order_items WHERE order_id=?",(oid,)).fetchall()
     uname="@"+order["username"] if order["username"] else "Покупатель"
     entries=[f"{x['title']}"+(f" × {x['quantity']}" if x['quantity']>1 else "")+f" — {float(x['line_total']):.2f} ₽" for x in items]
+    if order["express_fee"]:entries.append(f"MËPTB EXPRESS — {order['express_fee']:.2f} ₽")
     purchase="\n".join(entries)
     if len(purchase)>1900:
         shown=[]
@@ -770,10 +837,46 @@ async def polling_review_skip(q):
 @dp.callback_query(F.data=="myorders")
 async def polling_my_orders(q):
     with db() as c:
-        orders=c.execute("SELECT id,status,total,created_at,email,delivery_method,recipient_username FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 20",(q.from_user.id,)).fetchall()
+        orders=c.execute("SELECT id,status,total,created_at,updated_at,email,delivery_method,recipient_username,express_fee FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 20",(q.from_user.id,)).fetchall()
     labels={"new":"Новый","processing":"В работе","executing":"Выполняется","completed":"Выполнен","cancelled":"Отменён"}
     text="📦 <b>Мои покупки</b>\n"+"\n".join(f"#{o['id']} · {labels.get(o['status'],o['status'])} · {o['total']:.2f} ₽ · {o['created_at']}\n{html.escape(order_delivery(o)[:90])}" for o in orders) if orders else "📦 <b>Мои покупки</b>\nПокупок пока нет."
-    await q.message.edit_text(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⬅️ Главное меню",callback_data="home")]]),parse_mode="HTML")
+    buttons=[[InlineKeyboardButton(text=f"Отследить #{o['id']}"+(" · EXPRESS" if o["express_fee"] else ""),callback_data=f"track:{o['id']}")] for o in orders[:10]]
+    buttons.append([InlineKeyboardButton(text="⬅️ Главное меню",callback_data="home")])
+    await q.message.edit_text(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),parse_mode="HTML")
+    await q.answer()
+
+def order_tracking(uid,oid):
+    with db() as c:
+        o=c.execute("SELECT id,status,total,created_at,updated_at,email,delivery_method,recipient_username,express_fee FROM orders WHERE id=? AND user_id=?",(oid,uid)).fetchone()
+        if not o:return None
+        result=dict(o)
+        result["items"]=[dict(r) for r in c.execute("SELECT title,quantity,line_total FROM order_items WHERE order_id=? ORDER BY id",(oid,))]
+        result["events"]=[dict(r) for r in c.execute("SELECT status,created_at FROM order_status_events WHERE order_id=? ORDER BY created_at,CASE status WHEN 'new' THEN 0 WHEN 'processing' THEN 1 WHEN 'executing' THEN 2 ELSE 3 END",(oid,))]
+    return result
+
+@dp.callback_query(F.data.startswith("track:"))
+async def polling_track_order(q):
+    try:oid=int(q.data.split(":",1)[1])
+    except ValueError:return await q.answer("Заказ не найден.",show_alert=True)
+    o=order_tracking(q.from_user.id,oid)
+    if not o:return await q.answer("Заказ не найден.",show_alert=True)
+    text=f"<b>Заказ #{oid}</b>"+(" · MËPTB EXPRESS" if o["express_fee"] else "")+f"\n{ORDER_STATUS_LABELS.get(o['status'],o['status'])}\nИтого: {o['total']:.2f} ₽\n"
+    text+="\n".join(f"• {ORDER_STATUS_LABELS.get(e['status'],e['status'])} — {e['created_at']} UTC" for e in o["events"])
+    markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Обновить статус",callback_data=f"track:{oid}")],[InlineKeyboardButton(text="Назад",callback_data="myorders")]])
+    try:await q.message.edit_text(text,reply_markup=markup,parse_mode="HTML")
+    except TelegramBadRequest as exc:
+        if "message is not modified" not in str(exc).lower():raise
+    await q.answer()
+
+@dp.callback_query(F.data=="shop_status")
+async def polling_shop_status(q):
+    await q.message.answer(shop_status_text(),parse_mode="HTML",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Главное меню",callback_data="home")]]))
+    await q.answer()
+
+@dp.callback_query(F.data=="product_request")
+async def polling_product_request(q):
+    touch(q.from_user);clear_input(q.from_user.id);PRODUCT_REQUEST_INPUT.add(q.from_user.id)
+    await q.message.answer("Какой товар добавить в каталог? Напиши название и детали (до 500 символов). Не отправляй пароли или платёжные данные. /cancel — отменить.")
     await q.answer()
 
 @dp.callback_query(F.data=="referrals")
@@ -1227,6 +1330,13 @@ async def support_messages(m):
         clear_input(m.from_user.id)
         return
     uid=m.from_user.id
+    if uid in PRODUCT_REQUEST_INPUT:
+        if not m.text or m.text.startswith("/"):return
+        try:rid=create_product_request(uid,m.text)
+        except ValueError as exc:return await m.answer(str(exc))
+        clear_input(uid)
+        await notify_product_request(uid,rid,m.text.strip())
+        return await m.answer(f"Запрос #{rid} отправлен. Это не заказ и не требует оплаты.",reply_markup=kb(uid))
     if uid in POLL_QUANTITY_INPUT:
         if not m.text or m.text.startswith("/"):return
         pid=POLL_QUANTITY_INPUT[uid]
@@ -1624,7 +1734,7 @@ async def api_account(req):
     with db() as c:
         ensure_user_row(c,uid)
         user=c.execute("SELECT balance,name,username,leaderboard_public FROM users WHERE id=?",(uid,)).fetchone()
-        orders=[dict(x) for x in c.execute("SELECT id,status,total,created_at,email,delivery_method,recipient_username FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 30",(uid,)).fetchall()]
+        orders=[dict(x) for x in c.execute("SELECT id,status,total,created_at,updated_at,email,delivery_method,recipient_username,express_fee FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 30",(uid,)).fetchall()]
         tx=[dict(x) for x in c.execute("SELECT id,amount,type,description,created_at FROM balance_transactions WHERE user_id=? ORDER BY id DESC LIMIT 50",(uid,)).fetchall()]
         topups=[dict(x) for x in c.execute("SELECT id,amount,status,created_at FROM topup_requests WHERE user_id=? ORDER BY id DESC LIMIT 20",(uid,)).fetchall()]
         duckgo=[duckgo_public_payment(x,uid) for x in c.execute("SELECT * FROM duckgo_payments WHERE user_id=? AND hidden_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 20",(uid,))]
@@ -1690,7 +1800,7 @@ async def api_checkout(req):
         recipient=normalize_recipient(method,body.get("recipient_username" if method=="telegram" else "email",""))
         if ("expected_items" in body)!=("expected_total" in body) or ("expected_items" in body and (body["expected_items"] is None or body["expected_total"] is None)):
             raise ValueError("Обнови корзину перед оплатой.")
-        oid,total,lines=checkout_order(uid,recipient,body.get("expected_items"),body.get("expected_total"),delivery_method=method)
+        oid,total,lines=checkout_order(uid,recipient,body.get("expected_items"),body.get("expected_total"),delivery_method=method,express=body.get("express",False))
         await notify_order(uid,oid,total,lines,recipient,method)
         return web.json_response({"ok":True,"order_id":oid,"total":total})
     except CartChangedError as e:return web.json_response({"message":str(e)},status=409)
@@ -1730,7 +1840,7 @@ async def api_referrals(req):
     try:
         me=await bot.get_me();link=f"https://t.me/{me.username}?start=ref_{uid}"
     except Exception:link=f"https://t.me/?start=ref_{uid}"
-    return web.json_response({"link":link,"invited":row["count"],"buyers":buyers["count"],"earned":float(earned["total"] or 0),"reward_percent":float(cfg["value"] if cfg else 10),"history":recent})
+    return web.json_response({"link":link,"invited":row["count"],"buyers":buyers["count"],"earned":float(earned["total"] or 0),"reward_percent":float(cfg["value"] if cfg else 5),"history":recent})
 
 async def api_admin_stats(req):
     uid=verified_user(req)
@@ -1771,7 +1881,7 @@ async def api_admin_reset_stats(req):
             c.execute("UPDATE duckgo_payments SET hidden_at=CURRENT_TIMESTAMP WHERE mode='test' AND hidden_at IS NULL")
             # Do not delete the payment audit log: delayed callbacks must never recreate old credits.
             # Remove dependent/user activity data first; keep the product/catalog tables and files untouched.
-            for table in ("ticket_messages","broadcast_logs","order_reviews","order_items","balance_transactions","topup_requests","referral_rewards","orders","cart_items","polling_cart","favorites","tickets","broadcasts"):
+            for table in ("ticket_messages","broadcast_logs","order_reviews","order_status_events","product_requests","order_items","balance_transactions","topup_requests","referral_rewards","orders","cart_items","polling_cart","favorites","tickets","broadcasts"):
                 c.execute(f"DELETE FROM {table}")
             if ADMIN:
                 c.execute("DELETE FROM users WHERE id!=?",(ADMIN,))
@@ -1782,12 +1892,97 @@ async def api_admin_reset_stats(req):
             # Keep AUTOINCREMENT counters: old Telegram buttons must never refer to a new order/request.
         LEADER_AVATAR_CACHE.clear()
         for state in (TOPUP_INPUT,DUCKGO_INPUT,POLL_RECIPIENT_INPUT,POLL_RECIPIENT_CONFIRM,
-                      POLL_QUANTITY_INPUT,POLL_CHECKOUT_QUOTES,REVIEW_INPUT):
+                      POLL_QUANTITY_INPUT,POLL_CHECKOUT_QUOTES,REVIEW_INPUT,PRODUCT_REQUEST_INPUT):
             state.clear()
         return web.json_response({"ok":True,"message":"Пользователи и статистика очищены. Каталог и товары сохранены. Тестовые счета скрыты. Журнал платежей СБП сохранён для защиты от повторного зачисления."})
     except Exception:
         logging.exception("Could not reset shop statistics")
         return web.json_response({"message":"Не удалось очистить статистику."},status=500)
+
+async def api_shop_operations(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
+    with db() as c:ops=shop_operations(c)
+    return web.json_response(ops)
+
+async def api_admin_operations(req):
+    uid=verified_user(req)
+    if not isadmin(uid):return web.json_response({"message":"Недостаточно прав."},status=403)
+    try:
+        body=await req.json()
+        if not isinstance(body,dict):raise ValueError("Некорректные данные.")
+        status=body.get("status");note=body.get("note","");enabled=body.get("express_enabled")
+        fee=money(body.get("express_fee",0))
+        if not isinstance(status,str) or status not in SHOP_STATUS_LABELS or not isinstance(note,str) or len(note)>200 or type(enabled) is not bool or not math.isfinite(fee) or not 0<=fee<=100000 or (enabled and fee<=0):
+            raise ValueError("Проверь статус, описание и стоимость EXPRESS (платная услуга требует цену больше 0).")
+        with db() as c:
+            for key,value in (("shop_status",status),("shop_status_note",note.strip()),("express_enabled","1" if enabled else "0"),("express_fee",str(fee))):
+                c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(key,value))
+            ops=shop_operations(c)
+        return web.json_response(ops)
+    except (ValueError,TypeError,ArithmeticError) as exc:return web.json_response({"message":str(exc) or "Некорректные данные."},status=400)
+
+async def api_track_order(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
+    try:oid=strict_int(req.match_info["id"],"Заказ")
+    except ValueError:return web.json_response({"message":"Заказ не найден."},status=404)
+    if not 0<oid<=2**63-1:return web.json_response({"message":"Заказ не найден."},status=404)
+    order=order_tracking(uid,oid)
+    return web.json_response(order) if order else web.json_response({"message":"Заказ не найден."},status=404)
+
+def create_product_request(uid,description):
+    if not isinstance(description,str) or not 3<=len(description.strip())<=500:raise ValueError("Опиши товар: от 3 до 500 символов.")
+    description=description.strip()
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE");ensure_user_row(c,uid)
+        if c.execute("SELECT COUNT(*) FROM product_requests WHERE user_id=? AND created_at>=datetime('now','-1 day')",(uid,)).fetchone()[0]>=3:
+            raise ValueError("Можно отправить не более 3 запросов за 24 часа.")
+        if c.execute("SELECT 1 FROM product_requests WHERE user_id=? AND description=? COLLATE NOCASE AND status IN ('new','planned')",(uid,description)).fetchone():
+            raise ValueError("Такой запрос уже отправлен.")
+        return c.execute("INSERT INTO product_requests(user_id,description) VALUES(?,?)",(uid,description)).lastrowid
+
+async def notify_product_request(uid,rid,description):
+    if ADMIN:
+        try:await bot.send_message(ADMIN,f"Запрос товара #{rid} от пользователя {uid}:\n{description}\nОтветь через админ-панель → Запросы.")
+        except Exception:logging.warning("Product request notification failed")
+
+async def api_product_requests(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
+    if req.method=="GET":
+        with db() as c:rows=[dict(r) for r in c.execute("SELECT id,description,status,created_at,updated_at FROM product_requests WHERE user_id=? ORDER BY id DESC LIMIT 30",(uid,))]
+        return web.json_response({"items":rows})
+    try:
+        body=await req.json()
+        if not isinstance(body,dict):raise ValueError("Некорректные данные.")
+        rid=create_product_request(uid,body.get("description"))
+        await notify_product_request(uid,rid,body["description"].strip())
+        return web.json_response({"ok":True,"id":rid})
+    except (ValueError,TypeError) as exc:return web.json_response({"message":str(exc)},status=400)
+
+async def api_admin_product_requests(req):
+    uid=verified_user(req)
+    if not isadmin(uid):return web.json_response({"message":"Недостаточно прав."},status=403)
+    if req.method=="GET":
+        with db() as c:rows=[dict(r) for r in c.execute("SELECT r.*,u.name,u.username FROM product_requests r JOIN users u ON u.id=r.user_id ORDER BY CASE r.status WHEN 'new' THEN 0 WHEN 'planned' THEN 1 ELSE 2 END,r.id DESC LIMIT 100")]
+        return web.json_response({"items":rows})
+    try:
+        body=await req.json()
+        if not isinstance(body,dict):raise ValueError("Некорректные данные.")
+        rid=strict_int(body.get("id"),"Запрос");status=body.get("status")
+        if status not in ("planned","closed"):raise ValueError("Некорректный статус.")
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row=c.execute("SELECT user_id,status FROM product_requests WHERE id=?",(rid,)).fetchone()
+            if not row:raise ValueError("Запрос не найден.")
+            if row["status"]==status:return web.json_response({"ok":True})
+            if row["status"]=="closed":raise ValueError("Запрос уже закрыт.")
+            c.execute("UPDATE product_requests SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",(status,rid))
+        try:await bot.send_message(row["user_id"],f"Запрос товара #{rid}: {REQUEST_STATUS_LABELS[status]}.")
+        except Exception:logging.warning("Product request update notification failed")
+        return web.json_response({"ok":True})
+    except (ValueError,TypeError,OverflowError) as exc:return web.json_response({"message":str(exc)},status=400)
 
 async def api_admin_settings(req):
     uid=verified_user(req)
@@ -1855,7 +2050,7 @@ async def api_admin_orders(req):
     if not isadmin(uid):return web.json_response({"message":"Недостаточно прав."},status=403)
     with db() as c:
         orders=[]
-        for o in c.execute("SELECT o.*,u.username,u.name FROM orders o LEFT JOIN users u ON u.id=o.user_id ORDER BY o.id DESC LIMIT 100").fetchall():
+        for o in c.execute("SELECT o.*,u.username,u.name FROM orders o LEFT JOIN users u ON u.id=o.user_id ORDER BY CASE WHEN o.status IN ('new','processing','executing') THEN 0 ELSE 1 END,CASE WHEN o.status IN ('new','processing','executing') AND o.express_fee>0 THEN 0 ELSE 1 END,CASE WHEN o.status IN ('new','processing','executing') THEN o.id ELSE -o.id END LIMIT 100").fetchall():
             d=dict(o);d["items"]=[dict(x) for x in c.execute("SELECT title,unit_price,quantity,line_total FROM order_items WHERE order_id=?",(o["id"],)).fetchall()];orders.append(d)
     return web.json_response({"orders":orders})
 
@@ -1875,14 +2070,15 @@ async def change_order_status(oid,status):
             for x in c.execute("SELECT product_id,quantity FROM order_items WHERE order_id=?",(oid,)).fetchall():
                 c.execute("UPDATE products SET stock=CASE WHEN stock=-1 THEN ? ELSE stock+? END WHERE id=? AND stock!=0",(x["quantity"],x["quantity"],x["product_id"]))
         c.execute("UPDATE orders SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",(status,oid))
+        c.execute("INSERT OR IGNORE INTO order_status_events(order_id,status) VALUES(?,?)",(oid,status))
         if status=="completed":
             invited=c.execute("SELECT referred_by FROM users WHERE id=?",(o["user_id"],)).fetchone()
             if (invited and invited["referred_by"]
                 and not c.execute("SELECT 1 FROM referral_rewards WHERE invited_user_id=?",(o["user_id"],)).fetchone()
                 and not c.execute("SELECT 1 FROM orders WHERE user_id=? AND status='completed' AND id!=?",(o["user_id"],oid)).fetchone()):
                 setting=c.execute("SELECT value FROM settings WHERE key='referral_reward_percent'").fetchone()
-                percent=Decimal(setting["value"] if setting else "10")
-                reward=money(Decimal(str(o["total"]))*percent/100)
+                percent=Decimal(setting["value"] if setting else "5")
+                reward=money(max(Decimal("0"),Decimal(str(o["total"]))-Decimal(str(o["express_fee"])))*percent/100)
                 if reward>0 and invited["referred_by"]!=o["user_id"]:
                     c.execute("INSERT OR IGNORE INTO referral_rewards(referrer_id,invited_user_id,order_id,amount) VALUES(?,?,?,?)",(invited["referred_by"],o["user_id"],oid,reward))
                     if c.execute("SELECT changes()").fetchone()[0]==1:
@@ -1969,7 +2165,8 @@ async def api_catalog(req):
                 z["categories"].append({"id":y["id"],"title":y["title"],"emoji":y["emoji"],"image_url":y["image_url"] or "","products":ps})
             out.append(z)
         st={r["key"]:r["value"] for r in c.execute("SELECT * FROM settings").fetchall()}
-    return web.json_response({"catalogs":out,"is_admin":isadmin(uid),"theme":{"welcome_text":st.get("welcome_text",""),"store_logo":st.get("store_logo",""),"store_banner":st.get("store_banner","")},"pricing":{"commission_usd":float(st["fee"]),"usd_rub_rate":float(st["rate"]),"rate_updated_at":st.get("rate_updated_at",""),"rate_date":st.get("rate_date",""),"rate_source":st.get("rate_source","CBR")}})
+        operations=shop_operations(c)
+    return web.json_response({"operations":operations,"catalogs":out,"is_admin":isadmin(uid),"theme":{"welcome_text":st.get("welcome_text",""),"store_logo":st.get("store_logo",""),"store_banner":st.get("store_banner","")},"pricing":{"commission_usd":float(st["fee"]),"usd_rub_rate":float(st["rate"]),"rate_updated_at":st.get("rate_updated_at",""),"rate_date":st.get("rate_date",""),"rate_source":st.get("rate_source","CBR")}})
 
 async def api_upload_product_image(req):
     uid=verified_user(req)
@@ -2306,6 +2503,13 @@ async def health(req):
 def create_app():
     app=web.Application(client_max_size=MAX_IMAGE_SIZE+1024*1024,middlewares=[no_cache])
     app.router.add_get("/api/catalog",api_catalog)
+    app.router.add_get("/api/shop/operations",api_shop_operations)
+    app.router.add_post("/api/admin/operations",api_admin_operations)
+    app.router.add_get("/api/orders/{id}/tracking",api_track_order)
+    app.router.add_get("/api/product-requests",api_product_requests)
+    app.router.add_post("/api/product-requests",api_product_requests)
+    app.router.add_get("/api/admin/product-requests",api_admin_product_requests)
+    app.router.add_post("/api/admin/product-requests",api_admin_product_requests)
     app.router.add_get("/api/account",api_account)
     app.router.add_get("/api/account/avatar",api_profile_avatar)
     app.router.add_post("/api/account/privacy",api_profile_privacy)

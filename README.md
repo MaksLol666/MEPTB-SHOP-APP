@@ -42,7 +42,7 @@ The initial Brawl Stars and OpenAI catalogs are seeded automatically. Their cate
 ## Prototype limitations
 - USD/RUB is refreshed automatically from the Central Bank of Russia XML feed on startup and every 6 hours. If CBR is unavailable, the last saved rate remains in use. The Mini App admin page displays the rate source and synchronization time. `/setrate` can set a temporary manual rate until the next successful CBR refresh.
 - Checkout uses the internal wallet balance. Manual top-up approval remains available; DuckGO SCI is optional, disabled by default, and must be configured and tested before live use.
-- Referral reward defaults to 10% of the first completed order total and can be changed or disabled (0%) in Mini App admin → Statistics.
+- Referral reward defaults to 5% of the first completed order merchandise total (excluding the EXPRESS fee) and can be changed or disabled (0%) in Mini App admin → Statistics.
 - Broadcasts include every registered Telegram user; users who blocked the bot are counted as delivery failures. Queued/in-progress broadcasts resume after a process restart.
 - Mini App and polling bot read/write the same SQLite database. Admins can create products in the Mini App; products become visible in the polling catalog immediately.
 - The Mini App admin page includes category selection, title, description, RUB price, stock (0 = unlimited), and optional HTTPS image URL.
@@ -91,7 +91,7 @@ The initial Brawl Stars and OpenAI catalogs are seeded automatically. Their cate
 - /stats shows a compact all-time report; Mini App admin → Statistics shows all-time, today, 30-day and daily sales, popular products, cancellations and referral payouts.
 - /broadcast TEXT starts a text broadcast from the polling bot. Mini App admin → Broadcast supports text, an optional HTTPS image URL and an optional HTTPS URL button, with sent/failed counters.
 - Admin order status flow: new → processing → executing → completed. Cancellation refunds the buyer and restores finite stock. A referral reward is issued only once, when an invited user's order first reaches completed.
-- Referral reward percentage is configurable by the main admin; the default is 10% and 0 disables rewards. Existing payouts are preserved, and rewards are calculated from the first completed order only.
+- Referral reward percentage is configurable by the main admin; the default is 5% and 0 disables rewards. Existing payouts are preserved, and rewards are calculated from the first completed order only.
 
 ## Regression checks
 Run `python -m unittest discover -s tests -v` after installing the dependencies. Tests use an isolated temporary database and mock Telegram messages. They cover authentication, shared cart, checkout and cancellation, top-up idempotency, review publishing, and statistics reset. No live orders or users are modified.
@@ -208,3 +208,9 @@ SCI method 42 preselects SBP; the payment page may allow changing the method.
 новой кнопкой из команды `/app`. Telegram SDK загружается неблокирующим
 способом; при недоступности SDK или API появляется понятная ошибка и кнопка
 повторной загрузки. Сроки ожидания ограничены, авторизация остаётся обязательной.
+
+### Shop operations
+- Admin → Работа: open, high load or technical break; the last blocks new checkouts in both interfaces. Existing orders can still be managed.
+- MËPTB EXPRESS: disabled until the admin enables it and sets a positive RUB fee. Optional priority in the order queue, not a delivery-time guarantee. Fee is refunded on cancellation, and excluded from referral rewards.
+- Tracking: order owner can inspect status history in both interfaces; only known timestamps are migrated.
+- Product requests: both interfaces accept requests, with a limit of three per user per 24 hours; admin → Запросы can plan or close them. No purchase or payment is created.

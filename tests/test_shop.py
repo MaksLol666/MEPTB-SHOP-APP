@@ -61,6 +61,62 @@ class ShopTest(unittest.IsolatedAsyncioTestCase):
         status,result=await self.req("POST","/api/checkout",uid,{"email":"buyer@gmail.com"})
         self.assertEqual(status,200,result)
         return result
+    async def test_express_tracking_and_refund(self):
+        items=[{"product_id":self.pid,"quantity":1}]
+        await self.cart(items)
+        with main.db() as c:c.execute("UPDATE users SET balance=100 WHERE id=42")
+        config={"status":"open","note":"", "express_enabled":True,"express_fee":15}
+        self.assertEqual((await self.req("POST","/api/admin/operations",42,config))[0],403)
+        self.assertEqual((await self.req("POST","/api/admin/operations",999,config))[0],200)
+        body={"email":"buyer@gmail.com","expected_items":items,"expected_total":29.69,"express":True}
+        self.assertEqual((await self.req("POST","/api/checkout",body={**body,"expected_total":14.69}))[0],409)
+        self.assertEqual(self.balance(),100)
+        status,result=await self.req("POST","/api/checkout",body=body)
+        self.assertEqual(status,200,result)
+        self.assertEqual(self.balance(),70.31)
+        oid=result["order_id"]
+        path=f"/api/orders/{oid}/tracking"
+        self.assertEqual((await self.req("GET",path,43))[0],404)
+        self.assertEqual((await self.req("GET",path))[1]["express_fee"],15)
+        await main.change_order_status(oid,"processing")
+        await main.change_order_status(oid,"executing")
+        await main.change_order_status(oid,"cancelled")
+        self.assertEqual(self.balance(),100)
+        self.assertEqual([x["status"] for x in (await self.req("GET",path))[1]["events"]],["new","processing","executing","cancelled"])
+        with self.assertRaises(ValueError):await main.change_order_status(oid,"cancelled")
+        self.assertEqual(self.balance(),100)
+
+    async def test_closed_and_express_priority(self):
+        normal=await self.buy(qty=1)
+        await self.cart([{"product_id":self.pid,"quantity":1}])
+        cfg={"status":"closed","note":"Перерыв","express_enabled":True,"express_fee":5}
+        self.assertEqual((await self.req("POST","/api/admin/operations",999,cfg))[0],200)
+        self.assertFalse((await self.req("GET","/api/shop/operations"))[1]["express_available"])
+        self.assertEqual((await self.req("POST","/api/checkout",body={"email":"buyer@gmail.com"}))[0],409)
+        cfg["status"]="busy"
+        self.assertEqual((await self.req("POST","/api/admin/operations",999,cfg))[0],200)
+        status,result=await self.req("POST","/api/checkout",body={"email":"buyer@gmail.com","express":True,"expected_items":[{"product_id":self.pid,"quantity":1}],"expected_total":19.69})
+        self.assertEqual(status,200,result)
+        orders=(await self.req("GET","/api/admin/orders",999))[1]["orders"]
+        self.assertEqual([x["id"] for x in orders],[result["order_id"],normal["order_id"]])
+
+    async def test_product_requests(self):
+        path="/api/product-requests"
+        self.assertEqual((await self.req("POST",path,body=[]))[0],400)
+        status,result=await self.req("POST",path,body={"description":"New game credits"})
+        self.assertEqual(status,200,result)
+        rid=result["id"]
+        self.assertEqual((await self.req("POST",path,body={"description":"New game credits"}))[0],400)
+        self.assertEqual((await self.req("GET",path,43))[1]["items"],[])
+        admin="/api/admin/product-requests"
+        self.assertEqual((await self.req("GET",admin))[0],403)
+        self.assertEqual((await self.req("POST",admin,999,{"id":rid,"status":"planned"}))[0],200)
+        self.assertEqual((await self.req("GET",path))[1]["items"][0]["status"],"planned")
+        self.assertEqual((await self.req("POST",admin,999,{"id":rid,"status":"closed"}))[0],200)
+        for desc in ("Another game","Third game"):
+            self.assertEqual((await self.req("POST",path,body={"description":desc}))[0],200)
+        self.assertEqual((await self.req("POST",path,body={"description":"Fourth game"}))[0],400)
+
     async def test_web_server_health_and_nonblocking_boot(self):
         r=await self.client.get("/health")
         self.assertEqual(await r.json(),{"ok":True,"version":main.APP_VERSION})
@@ -124,17 +180,17 @@ class ShopTest(unittest.IsolatedAsyncioTestCase):
             c.execute("INSERT INTO orders(user_id,total,status) VALUES(45,5,'completed')")
             late=c.execute("INSERT INTO orders(user_id,total,status) VALUES(45,500,'processing')").lastrowid
         main.init()
-        self.assertEqual((await self.req("GET","/api/referrals",42))[1]["reward_percent"],10)
+        self.assertEqual((await self.req("GET","/api/referrals",42))[1]["reward_percent"],5)
         result=await main.change_order_status(first,"completed")
-        self.assertEqual(result["referral_reward"],12.35)
-        self.assertEqual(self.balance(42),12.35)
+        self.assertEqual(result["referral_reward"],6.17)
+        self.assertEqual(self.balance(42),6.17)
         for oid in (second,repeat,late):
             self.assertEqual((await main.change_order_status(oid,"completed"))["referral_reward"],0)
-        self.assertEqual(self.balance(42),12.35)
+        self.assertEqual(self.balance(42),6.17)
         with self.assertRaises(ValueError):await main.change_order_status(first,"completed")
-        self.assertEqual((await self.req("GET","/api/referrals",42))[1]["earned"],37.35)
+        self.assertEqual((await self.req("GET","/api/referrals",42))[1]["earned"],31.17)
         self.assertEqual((await self.req("POST","/api/admin/settings",999,{"referral_reward_percent":101}))[0],400)
-        self.assertEqual((await self.req("POST","/api/admin/settings",999,{"referral_reward_percent":10}))[0],200)
+        self.assertEqual((await self.req("POST","/api/admin/settings",999,{"referral_reward_percent":5}))[0],200)
 
     async def test_leaderboard_avatar_opaque_key_and_eligibility(self):
         import io
