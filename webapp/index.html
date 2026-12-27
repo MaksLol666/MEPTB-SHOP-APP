@@ -1,28 +1,28 @@
 <!doctype html>
 <html lang="ru"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#100b1d"><meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta name="theme-color" content="#10071e"><meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <title>MËPTB Shop</title>
 <style>
 :root {
   color-scheme: dark;
-  --bg: #0b0912;
-  --surface: #15111f;
-  --surface2: #21182f;
-  --line: #3b2b50;
+  --bg: #0b0615;
+  --surface: #170c29;
+  --surface2: #25123e;
+  --line: #6936a2;
   --text: #f7f3ff;
   --muted: #bfb3cd;
-  --purple: #a56cff;
-  --pink: #c961f3;
+  --purple: #bd79ff;
+  --pink: #e48aff;
   --blue: #a99aff;
   --green: #67e8a4;
-  --glow: 0 10px 28px #0805108c, 0 0 24px #a56cff12;
+  --glow: 0 10px 28px #0805108c, 0 0 19px #a855f526;
 }
 *, *::before, *::after { box-sizing: border-box; }
 html { scroll-padding-top: 100px; }
 body {
   margin: 0;
-  background: radial-gradient(ellipse at 50% 0, #3b2159 0, transparent 420px), var(--bg);
+  background: radial-gradient(ellipse at 10% 0, #411277 0, transparent 400px), radial-gradient(ellipse at 100% 42%, #281049 0, transparent 520px), var(--bg); background-attachment: fixed;
   color: var(--text);
   font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
   -webkit-tap-highlight-color: transparent;
@@ -66,9 +66,9 @@ header {
   width: min(100%, 760px);
   padding: 8px max(12px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-  background: #100d19f2;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 3px;
+  background: #10071ff5;
   border-top: 1px solid #b88dff30;
   box-shadow: 0 -12px 36px #06030a6b;
   backdrop-filter: blur(18px);
@@ -199,6 +199,49 @@ h3 { font-size: 16px; }
 .cart-item .btn { margin-top:5px; }
 .cart-update { display:flex; flex-wrap:wrap; align-items:center; gap:5px 10px; margin:10px 0; }
 .cart-update .status { flex:1 0 100%; margin-top:0; }
+/* Neon theme: preserve the green manual-deposit and SBP payment colors. */
+header { background:#12091feF; border-bottom-color:#b975ff6a; box-shadow:0 3px 25px #9a45f42a; }
+.brand-logo { box-shadow:0 0 17px #b15cff75; border-color:#c49bff9a; }
+.brand-title { text-shadow:0 0 18px #b16aff4f; }
+.bottom-nav { border-top-color:#b975ff88; box-shadow:0 -4px 28px #a855f529; }
+.nav-btn.active { color:#fff; background:linear-gradient(155deg,#9550f44d,#491a7a5a); border-color:#c58dffad; box-shadow:inset 0 0 12px #9e4bff26,0 0 12px #ac5bfa33; }
+.nav-btn.active .nav-icon { color:#e0b5ff; filter:drop-shadow(0 0 6px #b75cff); }
+.welcome,.panel,.product,.catalog-card,.category-card { border-color:#a66af85e; box-shadow:var(--glow); }
+.panel { background:linear-gradient(140deg,#23113a,#170c27 75%); }
+.panel .panel { background:#12091f; border-color:#a66af845; }
+.welcome { background:linear-gradient(125deg,#4c2180,#25113e 65%,#1b0e2d); border-color:#b975ff85; }
+.welcome::before { background:#d395ff; box-shadow:0 0 12px #b66cff; }
+.product { background:linear-gradient(150deg,#24113d,#140b23); }
+.card-caption { background:linear-gradient(120deg,#30174b,#1b0e2e); }
+.btn:not(.sbp-btn):not(.topup-green),.small-btn,.view-btn,.tab { border-color:#a66af867; }
+.small-btn.primary,.btn.primary { background:linear-gradient(125deg,#8b38ee,#b33de5); border-color:#d29bffaa; box-shadow:0 0 18px #a13cff4c; }
+.field input,.field textarea,.field select,.searchbar { background:#10091d; border-color:#8d50c4; }
+.sbp-btn { text-decoration:none; }
+.profile-hero { position:relative; overflow:hidden; padding:24px 18px 20px; text-align:center; background:radial-gradient(ellipse at top,#6430a7 0,#27113e 55%,#180b2a 100%); border-color:#c18aff; box-shadow:0 0 23px #9d43fa3a; }
+.profile-avatar { width:92px;height:92px;margin:0 auto 13px;border:2px solid #e0b4ff;border-radius:50%;box-shadow:0 0 20px #c474ff94;position:relative;display:grid;place-items:center;overflow:hidden;background:linear-gradient(145deg,#8c3fe1,#361662);font-size:30px;font-weight:800; }
+.profile-avatar img { width:100%;height:100%;object-fit:cover;position:absolute;inset:0; }
+.profile-name { font-size:23px;font-weight:800;line-height:1.25; }
+.profile-handle { margin-top:3px;color:#d4beeb;font-size:13px; }
+.privacy-mode { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0 8px; }
+.privacy-choice { position:relative;min-width:0;display:block;cursor:pointer; }
+.privacy-choice input { position:absolute;opacity:0;width:1px;height:1px; }
+.privacy-choice span { display:block;padding:11px 8px;border:1px solid #7543a3;border-radius:11px;background:#1a102a;text-align:center; }
+.privacy-choice input:checked+span { border-color:#d39aff;background:#522a80;box-shadow:0 0 12px #b259ec45;color:#fff; }
+.privacy-choice input:focus-visible+span { outline:2px solid #e1b5ff;outline-offset:3px; }
+.privacy-choice small { display:block;color:#dac4ed;font-size:11px; }
+.leader-intro { padding:18px 16px;background:radial-gradient(ellipse at top right,#6435a4,#25123b 60%,#170b26);border-color:#b975ffab; }
+.leader-intro h1 { margin:0 0 7px; }
+.leader-intro .btn { margin-top:12px; }
+.leader-row { display:grid;grid-template-columns:36px minmax(0,1fr) minmax(0,42%);align-items:center;gap:10px;padding:13px 10px;border:1px solid #9356c84f;border-radius:13px;background:#1b102d;margin:8px 0;min-width:0; }
+.leader-row.mine { border-color:#d394ff;box-shadow:0 0 14px #a855f536; }
+.leader-rank { display:grid;place-items:center;border-radius:10px;width:36px;height:36px;font-size:15px;font-weight:850;font-variant-numeric:tabular-nums;color:#e3c9ff;background:#3c205d; }
+.leader-row.rank-1 .leader-rank { color:#ffdf91;background:#79541c;box-shadow:0 0 12px #e6ac5a45; }
+.leader-row.rank-2 .leader-rank { color:#e3e8ff;background:#4f526f; }
+.leader-row.rank-3 .leader-rank { color:#ffd0ad;background:#6c402d; }
+.leader-label { font-weight:750;overflow-wrap:anywhere;line-height:1.3; }
+.leader-detail { color:var(--muted);font-size:11px;margin-top:3px; }
+.leader-spent { font-size:14px;text-align:right;font-weight:800;font-variant-numeric:tabular-nums;color:#f0d7ff;overflow-wrap:anywhere; }
+@media(max-width:370px){.nav-btn{font-size:10px}.leader-row{gap:7px;grid-template-columns:32px minmax(0,1fr) minmax(0,42%);padding:11px 8px}.leader-rank{width:32px;height:32px}}
 </style></head>
 <body><div id="app">
 <header><img id="storeLogo" class="brand-logo" alt="MËPTB"><div><div class="brand-title">MËPTB Shop</div><div class="brand-sub">Игровые товары и цифровые услуги</div></div></header>
@@ -207,6 +250,7 @@ h3 { font-size: 16px; }
 <button class="nav-btn active" data-nav="home"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11 12 3l9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Главная</span></button>
 <button class="nav-btn" data-nav="search"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>Поиск</span></button>
 <button class="nav-btn" data-nav="cart"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h2l3 13h11l2-9H6"/><circle cx="9" cy="21" r="1"/><circle cx="19" cy="21" r="1"/></svg><span>Корзина <b id="cartCount" class="nav-count" hidden>0</b></span></button>
+<button class="nav-btn" data-nav="leaders"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8v6a4 4 0 0 1-8 0zM8 5H4v2a4 4 0 0 0 4 4M16 5h4v2a4 4 0 0 1-4 4M12 13v5M8 21h8M10 18h4"/></svg><span>Топ</span></button>
 <button class="nav-btn" data-nav="profile"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 21v-2a7.5 7.5 0 0 1 15 0v2"/></svg><span>Профиль</span></button>
 </nav></div>
 <script>
@@ -254,7 +298,7 @@ function setContent(html){root.innerHTML=html;updateNav()}
 function updateNav(){document.querySelectorAll("[data-nav]").forEach(b=>b.classList.toggle("active",b.dataset.nav===(view==="catalog"||view==="category"?"home":view)));const n=Object.values(cart).reduce((a,b)=>a+b,0),badge=document.getElementById("cartCount");if(badge){badge.textContent=n>999?"999+":n;badge.hidden=!n}}
 function goHome(){view="home";activeCatalog=null;activeCategory=null;renderHome();window.scrollTo(0,0)}
 function breadcrumb(label){return '<nav class="breadcrumb"><button class="crumb" data-action="home">‹</button><button class="crumb" data-action="home">⌂</button><span class="muted">›</span><span class="crumb current">'+esc(label)+'</span></nav>'}
-function bindActions(){root.querySelectorAll("[data-action]").forEach(b=>b.onclick=()=>{const a=b.dataset.action;if(a==="home")goHome();if(a==="catalog")openCatalog(Number(b.dataset.id));if(a==="category")openCategory(Number(b.dataset.id));if(a==="admin")adminPage();if(a==="search")showSearch();if(a==="profile")showProfile();if(a==="layout"){productLayout=b.dataset.value;renderProducts()}if(a==="details")toggleDetails(b.dataset.id);if(a==="description")toggleProductDescription(b.dataset.id,b);if(a==="support")supportInfo();if(a==="cart")showCart();if(a==="addcart")addToCart(Number(b.dataset.id));if(a==="removeitem")removeCartItem(Number(b.dataset.id));if(a==="qtyplus")changeQty(Number(b.dataset.id),1);if(a==="qtyminus")changeQty(Number(b.dataset.id),-1);if(a==="favorite")toggleFavorite(Number(b.dataset.id));if(a==="favorites")showFavorites()})}
+function bindActions(){root.querySelectorAll("[data-action]").forEach(b=>b.onclick=()=>{const a=b.dataset.action;if(a==="home")goHome();if(a==="catalog")openCatalog(Number(b.dataset.id));if(a==="category")openCategory(Number(b.dataset.id));if(a==="admin")adminPage();if(a==="search")showSearch();if(a==="profile")showProfile();if(a==="leaders")showLeaderboard();if(a==="layout"){productLayout=b.dataset.value;renderProducts()}if(a==="details")toggleDetails(b.dataset.id);if(a==="description")toggleProductDescription(b.dataset.id,b);if(a==="support")supportInfo();if(a==="cart")showCart();if(a==="addcart")addToCart(Number(b.dataset.id));if(a==="removeitem")removeCartItem(Number(b.dataset.id));if(a==="qtyplus")changeQty(Number(b.dataset.id),1);if(a==="qtyminus")changeQty(Number(b.dataset.id),-1);if(a==="favorite")toggleFavorite(Number(b.dataset.id));if(a==="favorites")showFavorites()})}
 function renderHome(){view="home";const t=data.theme||{};logo.src=t.store_logo||"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><linearGradient id="g"><stop stop-color="#514bff"/><stop offset="1" stop-color="#d23be9"/></linearGradient></defs><rect width="100" height="100" rx="22" fill="url(#g)"/><text x="50" y="58" font-size="24" font-weight="bold" text-anchor="middle" fill="white">MËPTB</text></svg>');
 let h="";if(t.store_banner)h+=img(t.store_banner,"welcome-banner","Баннер магазина");h+='<div class="welcome">'+esc(t.welcome_text||"👋 Добро пожаловать в MËPTB Shop! Выбирай игру и нужный товар.")+'</div><div class="section-head"><h2>Выбери игру</h2><span class="count">'+data.catalogs.length+'</span></div><div class="grid">';
 for(const c of data.catalogs){h+='<button class="catalog-card" data-action="catalog" data-id="'+c.id+'">'+img(c.image_url,"card-image",c.title)+'<div class="card-caption"><span>'+esc((c.emoji?c.emoji+" ":"")+c.title)+'</span><span class="chevron">›</span></div></button>'}
@@ -429,8 +473,72 @@ async function submitTopup(e){
   f.reset();
  }catch(err){st.className="status error";st.textContent=err.message}finally{buttons.forEach(b=>b.disabled=false)}
 }
+function profileHeader(a){
+ const name=a.name||"Покупатель",initials=Array.from(name.trim().split(/\s+/).slice(0,2).map(p=>Array.from(p)[0]||"").join("")).slice(0,2).join("").toUpperCase()||"М";
+ return '<div class="panel profile-hero"><div class="profile-avatar"><span aria-hidden="true">'+esc(initials)+'</span><img id="profileAvatar" alt="Фото профиля" hidden></div><div class="profile-name">'+esc(name)+'</div>'+(a.username?'<div class="profile-handle">@'+esc(a.username)+'</div>':'')+'</div>';
+}
+async function loadProfileAvatar(){
+ const picture=document.getElementById("profileAvatar");if(!picture)return;
+ async function useBotPhoto(){
+  if(!picture.isConnected)return;
+  const controller=typeof AbortController==="function"?new AbortController():null;
+  const timer=setTimeout(()=>controller&&controller.abort(),9000);
+  try{
+   const r=await fetch("/api/account/avatar",{headers:{"X-Telegram-Init-Data":tg.initData},cache:"no-store",...(controller?{signal:controller.signal}:{})});
+   if(!r.ok||!picture.isConnected)return;
+   const blob=await r.blob();if(!picture.isConnected||!blob.type.startsWith("image/"))return;
+   const url=URL.createObjectURL(blob);
+   picture.onload=()=>{picture.hidden=false;URL.revokeObjectURL(url)};
+   picture.onerror=()=>{picture.hidden=true;URL.revokeObjectURL(url)};
+   picture.src=url;
+  }catch(e){}finally{clearTimeout(timer)}
+ }
+ const url=tg?.initDataUnsafe?.user?.photo_url;
+ if(typeof url==="string"&&/^https:\/\//i.test(url)){
+  picture.onload=()=>picture.hidden=false;
+  picture.onerror=()=>{picture.hidden=true;useBotPhoto()};
+  picture.referrerPolicy="no-referrer";picture.src=url;
+ }else await useBotPhoto();
+}
+function privacyPanel(a){
+ const pub=a.leaderboard_public===true;
+ return '<div class="panel"><h2>Приватность в топе</h2><div class="muted">В рейтинге видны имя или @username, сумма выполненных покупок и количество заказов. Аватар остаётся только в твоём профиле.</div><form id="privacyForm"><div class="privacy-mode"><label class="privacy-choice"><input type="radio" name="visibility" value="private"'+(!pub?' checked':'')+'><span>Приватный<small>Имя</small></span></label><label class="privacy-choice"><input type="radio" name="visibility" value="public"'+(pub?' checked':'')+'><span>Публичный<small>@username</small></span></label></div><button class="btn primary" type="submit">Сохранить</button><div class="status" id="privacyStatus" aria-live="polite"></div></form><button class="btn" data-action="leaders" type="button" style="width:100%;margin-top:8px">Топ покупателей →</button></div>';
+}
+function bindProfilePrivacy(){
+ const form=document.getElementById("privacyForm"),status=document.getElementById("privacyStatus");
+ form.onsubmit=async e=>{
+  e.preventDefault();const controls=Array.from(form.elements),pub=new FormData(form).get("visibility")==="public";
+  controls.forEach(c=>c.disabled=true);status.className="status";status.textContent="Сохраняем…";
+  try{
+   const r=await fetch("/api/account/privacy",{method:"POST",headers:{"Content-Type":"application/json","X-Telegram-Init-Data":tg.initData},body:JSON.stringify({public:pub})}),j=await r.json();
+   if(!r.ok)throw Error(j.message||"Не удалось сохранить");
+   status.textContent="✓ Настройка сохранена";
+  }catch(e){status.className="status error";status.textContent=e.message}
+  finally{controls.forEach(c=>c.disabled=false)}
+ };
+}
+function leaderRow(p){
+ const rank=Number(p.position),name=p.label||"Покупатель";
+ return '<div class="leader-row'+(rank<=3?' rank-'+rank:'')+(p.is_me?' mine':'')+'"><div class="leader-rank">'+rank+'</div><div><div class="leader-label">'+esc(name)+(p.is_me?' · ты':'')+'</div><div class="leader-detail">Заказов: '+Number(p.orders_count||0)+'</div></div><div class="leader-spent">'+rub(p.spent)+'</div></div>';
+}
+let leaderboardRequest=0;
+async function showLeaderboard(){
+ const request=++leaderboardRequest;view="leaders";window.scrollTo(0,0);
+ setContent('<h1>Топ покупателей</h1><div class="loading">Загружаем рейтинг…</div>');
+ try{
+  const result=await shopJSON("/api/leaderboard",{"X-Telegram-Init-Data":tg.initData});
+  if(view!=="leaders"||request!==leaderboardRequest)return;
+  const rows=result.leaders||[];
+  setContent('<div class="panel leader-intro"><h1>Топ покупателей</h1><div class="muted">За всё время · только выполненные заказы</div><button class="btn" data-action="profile">Моя приватность</button></div>'+(rows.length?'<div class="panel"><div class="section-head"><h2>Лучшие покупатели</h2><button class="btn" id="refreshLeaders">Обновить</button></div>'+rows.map(leaderRow).join("")+'</div>':'<div class="empty">Рейтинг появится после первых выполненных заказов.</div><button class="btn" id="refreshLeaders">Обновить</button>')+(result.me&&result.me.position>50?'<div class="panel"><h2>Твоя позиция</h2>'+leaderRow(result.me)+'</div>':''));
+  bindActions();document.getElementById("refreshLeaders").onclick=showLeaderboard;
+ }catch(e){
+  if(view!=="leaders"||request!==leaderboardRequest)return;
+  setContent('<h1>Топ покупателей</h1><div class="empty">'+esc(e.message)+'</div><button class="btn" id="refreshLeaders">Повторить загрузку</button>');
+  document.getElementById("refreshLeaders").onclick=showLeaderboard;
+ }
+}
 let profileRequest=0;
-async function showProfile(){const request=++profileRequest;view="profile";setContent('<h1>Мой аккаунт</h1><div class="loading">Загружаем…</div>');try{const [a,ref]=await Promise.all([accountData(),shopJSON("/api/referrals",{"X-Telegram-Init-Data":tg.initData})]);if(view!=="profile"||request!==profileRequest)return;const u=tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user;let html='<div class="panel"><b>'+esc(u?u.first_name:"Покупатель")+'</b><div class="muted">Баланс</div><div class="price" style="font-size:30px">'+rub(a.balance)+'</div><form id="topupForm"><label class="field"><span>Сумма пополнения, ₽</span><input name="amount" type="number" min="10" max="100000" step=".01" required></label>'+(a.duckgo_available?'<button class="btn sbp-btn" type="submit" value="duckgo">'+sbpIcon()+'СБП №1'+(a.duckgo_mode==="test"?" · ТЕСТ":"")+'</button><div class="muted">'+(a.duckgo_mode==="test"?"Тестовый режим: реальный баланс не изменится.":"Автоматическое зачисление после подтверждения платежа.")+'</div>':'')+'<button class="btn topup-green" type="submit" value="manual">'+(a.duckgo_available?"Заявка администратору":"🟢 Пополнить баланс")+'</button><div id="topupStatus" class="status" aria-live="polite"></div></form><div class="muted">Ручную заявку подтверждает администратор.</div></div>'+duckgoHistory(a)+'<div class="panel"><h2>🎁 Реферальная программа</h2><div>Приглашено: <b>'+ref.invited+'</b> · Покупателей: <b>'+ref.buyers+'</b></div><div>Заработано: <b>'+rub(ref.earned)+'</b></div><div class="muted">Награда за первую выполненную покупку: '+rub(ref.reward)+'</div><input id="refLink" readonly value="'+esc(ref.link)+'" style="width:100%;margin:10px 0;padding:10px;background:#100d18;color:#fff;border:1px solid #4a3b61;border-radius:10px"><button class="btn" id="copyRef">Скопировать ссылку</button></div><button class="btn" data-action="favorites">⭐ Открыть избранное</button><h2>История заказов</h2>'+(a.orders.map(o=>'<div class="panel"><b>Заказ #'+o.id+'</b> · '+orderStatus(o.status)+'<div>'+rub(o.total)+'</div><div class="muted">'+esc(deliveryDisplay(o))+'</div><div class="muted">'+esc(o.created_at)+'</div></div>').join("")||'<div class="empty">Заказов пока нет.</div>')+'<h2>История баланса</h2>'+(a.transactions.map(t=>'<div class="panel">'+esc(t.description)+'<b> '+(t.amount>0?"+":"")+rub(t.amount)+'</b></div>').join("")||'<div class="empty">Операций пока нет.</div>')+'<button class="btn" data-action="home">← В магазин</button>';setContent(html);bindActions();document.getElementById("copyRef").onclick=()=>{const el=document.getElementById("refLink");el.select();if(navigator.clipboard)navigator.clipboard.writeText(ref.link);else document.execCommand("copy");showToast("Реферальная ссылка скопирована")};document.getElementById("topupForm").onsubmit=submitTopup;bindDuckgoLinks(root);const refresh=document.getElementById("refreshDuckgo");if(refresh)refresh.onclick=showProfile}catch(e){if(view!=="profile"||request!==profileRequest)return;setContent('<div class="empty">'+esc(e.message)+'</div><button class="btn" id="retryProfile">Повторить загрузку</button>');document.getElementById("retryProfile").onclick=showProfile}}
+async function showProfile(){const request=++profileRequest;view="profile";setContent('<h1>Мой аккаунт</h1><div class="loading">Загружаем…</div>');try{const [a,ref]=await Promise.all([accountData(),shopJSON("/api/referrals",{"X-Telegram-Init-Data":tg.initData})]);if(view!=="profile"||request!==profileRequest)return;let html=profileHeader(a)+privacyPanel(a)+'<div class="panel"><div class="muted">Баланс</div><div class="price" style="font-size:30px">'+rub(a.balance)+'</div><form id="topupForm"><label class="field"><span>Сумма пополнения, ₽</span><input name="amount" type="number" min="10" max="100000" step=".01" required></label>'+(a.duckgo_available?'<button class="btn sbp-btn" type="submit" value="duckgo">'+sbpIcon()+'СБП №1'+(a.duckgo_mode==="test"?" · ТЕСТ":"")+'</button><div class="muted">'+(a.duckgo_mode==="test"?"Тестовый режим: реальный баланс не изменится.":"Автоматическое зачисление после подтверждения платежа.")+'</div>':'')+'<button class="btn topup-green" type="submit" value="manual">'+(a.duckgo_available?"Заявка администратору":"🟢 Пополнить баланс")+'</button><div id="topupStatus" class="status" aria-live="polite"></div></form><div class="muted">Ручную заявку подтверждает администратор.</div></div>'+duckgoHistory(a)+'<div class="panel"><h2>🎁 Реферальная программа</h2><div>Приглашено: <b>'+ref.invited+'</b> · Покупателей: <b>'+ref.buyers+'</b></div><div>Заработано: <b>'+rub(ref.earned)+'</b></div><div class="muted">Награда за первую выполненную покупку: '+rub(ref.reward)+'</div><input id="refLink" readonly value="'+esc(ref.link)+'" style="width:100%;margin:10px 0;padding:10px;background:#100d18;color:#fff;border:1px solid #4a3b61;border-radius:10px"><button class="btn" id="copyRef">Скопировать ссылку</button></div><button class="btn" data-action="favorites">⭐ Открыть избранное</button><h2>История заказов</h2>'+(a.orders.map(o=>'<div class="panel"><b>Заказ #'+o.id+'</b> · '+orderStatus(o.status)+'<div>'+rub(o.total)+'</div><div class="muted">'+esc(deliveryDisplay(o))+'</div><div class="muted">'+esc(o.created_at)+'</div></div>').join("")||'<div class="empty">Заказов пока нет.</div>')+'<h2>История баланса</h2>'+(a.transactions.map(t=>'<div class="panel">'+esc(t.description)+'<b> '+(t.amount>0?"+":"")+rub(t.amount)+'</b></div>').join("")||'<div class="empty">Операций пока нет.</div>')+'<button class="btn" data-action="home">← В магазин</button>';setContent(html);bindActions();bindProfilePrivacy();loadProfileAvatar();document.getElementById("copyRef").onclick=()=>{const el=document.getElementById("refLink");el.select();if(navigator.clipboard)navigator.clipboard.writeText(ref.link);else document.execCommand("copy");showToast("Реферальная ссылка скопирована")};document.getElementById("topupForm").onsubmit=submitTopup;bindDuckgoLinks(root);const refresh=document.getElementById("refreshDuckgo");if(refresh)refresh.onclick=showProfile}catch(e){if(view!=="profile"||request!==profileRequest)return;setContent('<div class="empty">'+esc(e.message)+'</div><button class="btn" id="retryProfile">Повторить загрузку</button>');document.getElementById("retryProfile").onclick=showProfile}}
 function showCart(notice){
  view="cart";
  const rows=cartRows();
@@ -655,13 +763,13 @@ async function boot(){
  try{
   tg=await loadTelegramSDK();
   // Older clients may omit optional presentation methods. Auth remains mandatory.
-  for(const [method,args] of [["ready",[]],["expand",[]],["setHeaderColor",["#100b1d"]],["setBackgroundColor",["#0d0a16"]]]){
+  for(const [method,args] of [["ready",[]],["expand",[]],["setHeaderColor",["#10071e"]],["setBackgroundColor",["#0b0615"]]]){
    try{if(typeof tg[method]==="function")tg[method](...args)}catch(e){}
   }
   await loadData(true);
  }catch(e){showBootError(e&&e.message?e.message:"Не удалось загрузить магазин.")}
  finally{booting=false}
 }
-document.querySelectorAll("[data-nav]").forEach(b=>b.onclick=()=>{if(!data)return;if(b.dataset.nav==="home")goHome();if(b.dataset.nav==="search")showSearch();if(b.dataset.nav==="cart")showCart();if(b.dataset.nav==="profile")showProfile()});
+document.querySelectorAll("[data-nav]").forEach(b=>b.onclick=()=>{if(!data)return;if(b.dataset.nav==="home")goHome();if(b.dataset.nav==="search")showSearch();if(b.dataset.nav==="cart")showCart();if(b.dataset.nav==="leaders")showLeaderboard();if(b.dataset.nav==="profile")showProfile()});
 boot();
 </script></body></html>

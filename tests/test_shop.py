@@ -81,6 +81,69 @@ class ShopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(content[8:12],b"WEBP")
         self.assertEqual(content,(main.BASE_DIR/"webapp/assets/sbp.webp").read_bytes())
 
+    async def test_leaderboard_privacy_and_completed_orders_only(self):
+        # The authenticated viewer exists; use distinct names and handles for other buyers.
+        self.assertEqual((await self.req("GET","/api/account",42))[0],200)
+        with main.db() as c:
+            c.execute("INSERT INTO users(id,username,name,leaderboard_public) VALUES(43,'private_handle','Private Name',0),(44,'visible_handle','Public Name',1),(45,'','No Username',1),(46,'banned_handle','Blocked',1),(47,'other','Pending Only',1)")
+            c.execute("UPDATE users SET banned=1 WHERE id=46")
+            for uid,amount,status in [(42,80,"completed"),(43,100,"completed"),(43,20,"completed"),(44,150,"completed"),(45,90,"completed"),(46,900,"completed"),(47,999,"new"),(42,500,"cancelled")]:
+                c.execute("INSERT INTO orders(user_id,total,status) VALUES(?,?,?)",(uid,amount,status))
+            c.execute("INSERT INTO balance_transactions(user_id,amount,type,description) VALUES(42,1000,'topup','test')")
+        response=await self.client.get("/api/leaderboard")
+        self.assertEqual(response.status,401)
+        status,result=await self.req("GET","/api/leaderboard")
+        self.assertEqual(status,200)
+        self.assertEqual([x["label"] for x in result["leaders"]],["@visible_handle","Private Name","No Username","Test <buyer>"])
+        self.assertEqual([x["spent"] for x in result["leaders"]],[150,120,90,80])
+        self.assertEqual(result["me"]["position"],4)
+        self.assertEqual(result["leaders"][1]["orders_count"],2)
+        self.assertEqual(set(result["leaders"][1]),{"position","label","spent","orders_count","is_me"})
+        self.assertNotIn("private_handle",json.dumps(result))
+        self.assertFalse((await self.req("GET","/api/account"))[1]["leaderboard_public"])
+        self.assertEqual((await self.req("POST","/api/account/privacy",body={"public":"true"}))[0],400)
+        self.assertEqual((await self.req("POST","/api/account/privacy",body={"public":True}))[0],200)
+        self.assertEqual((await self.req("GET","/api/leaderboard"))[1]["me"]["label"],"@user")
+        main.init()
+        self.assertTrue((await self.req("GET","/api/account"))[1]["leaderboard_public"])
+        self.assertEqual((await self.req("POST","/api/account/privacy",body={"public":False}))[0],200)
+        self.assertEqual((await self.req("GET","/api/leaderboard"))[1]["me"]["label"],"Test <buyer>")
+
+    async def test_leaderboard_own_position_outside_top(self):
+        await self.req("GET","/api/account",42)
+        with main.db() as c:
+            c.execute("INSERT INTO orders(user_id,total,status) VALUES(42,1,'completed')")
+            for uid in range(1000,1051):
+                c.execute("INSERT INTO users(id,name) VALUES(?,'Buyer')",(uid,))
+                c.execute("INSERT INTO orders(user_id,total,status) VALUES(?,2,'completed')",(uid,))
+        _,result=await self.req("GET","/api/leaderboard")
+        self.assertEqual(len(result["leaders"]),50)
+        self.assertEqual(result["me"]["position"],52)
+        self.assertTrue(result["me"]["is_me"])
+        self.assertFalse(any(x["is_me"] for x in result["leaders"]))
+
+    async def test_profile_avatar_uses_only_authenticated_telegram_id(self):
+        import io
+        from PIL import Image
+        jpg=io.BytesIO()
+        Image.new("RGB",(80,80),"purple").save(jpg,format="JPEG")
+        photo=SimpleNamespace(file_id="photo-id",width=80,file_size=len(jpg.getvalue()))
+        main.bot.get_user_profile_photos=AsyncMock(return_value=SimpleNamespace(photos=[[photo]]))
+        async def download(file_id,destination,timeout):
+            self.assertEqual(file_id,"photo-id")
+            destination.write(jpg.getvalue())
+        main.bot.download=AsyncMock(side_effect=download)
+        r=await self.client.get("/api/account/avatar")
+        self.assertEqual(r.status,401)
+        r=await self.client.get("/api/account/avatar?user_id=999",headers=auth(42))
+        self.assertEqual(r.status,200)
+        self.assertEqual(r.headers["Content-Type"],"image/webp")
+        self.assertEqual((await r.read())[:4],b"RIFF")
+        main.bot.get_user_profile_photos.assert_awaited_once_with(user_id=42,limit=1)
+        main.bot.get_user_profile_photos.return_value=SimpleNamespace(photos=[])
+        r=await self.client.get("/api/account/avatar",headers=auth(42))
+        self.assertEqual(r.status,404)
+
     async def test_auth_cart_and_invalid_payload(self):
         r=await self.client.get("/api/catalog");self.assertEqual(r.status,401)
         self.assertEqual((await self.cart([{"product_id":self.pid,"quantity":1}]))[0],200)

@@ -18,7 +18,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261227-2"
+APP_VERSION="20261227-3"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -183,7 +183,7 @@ def init():
     with db() as c:
         had_shared_cart=bool(c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cart_items'").fetchone())
         c.executescript("""
-        CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT,name TEXT,banned INTEGER DEFAULT 0,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT,name TEXT,banned INTEGER DEFAULT 0,created_at TEXT DEFAULT CURRENT_TIMESTAMP,leaderboard_public INTEGER NOT NULL DEFAULT 0 CHECK(leaderboard_public IN (0,1)));
         CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'new',total REAL NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,admin_note TEXT DEFAULT '',email TEXT DEFAULT '',delivery_method TEXT NOT NULL DEFAULT 'email',recipient_username TEXT NOT NULL DEFAULT '',FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS order_items(id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL,product_id INTEGER NOT NULL,title TEXT NOT NULL,unit_price REAL NOT NULL,quantity INTEGER NOT NULL,line_total REAL NOT NULL,FOREIGN KEY(order_id) REFERENCES orders(id));
         CREATE TABLE IF NOT EXISTS order_reviews(id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL UNIQUE,user_id INTEGER NOT NULL,rating INTEGER NOT NULL,comment TEXT NOT NULL DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(order_id) REFERENCES orders(id));
@@ -247,6 +247,9 @@ def init():
         for col,definition in (("start_at","TEXT DEFAULT NULL"),("duration_seconds","INTEGER DEFAULT 0"),("expires_at","TEXT DEFAULT NULL"),("min_quantity","INTEGER NOT NULL DEFAULT 1"),("max_quantity","INTEGER NOT NULL DEFAULT 99"),("commission_enabled","INTEGER NOT NULL DEFAULT 1")):
             if col not in product_cols:c.execute(f"ALTER TABLE products ADD COLUMN {col} {definition}")
         user_cols={row[1] for row in c.execute("PRAGMA table_info(users)").fetchall()}
+        if "leaderboard_public" not in user_cols:
+            c.execute("ALTER TABLE users ADD COLUMN leaderboard_public INTEGER NOT NULL DEFAULT 0 CHECK(leaderboard_public IN (0,1))")
+        c.execute("CREATE INDEX IF NOT EXISTS orders_leaderboard_idx ON orders(status,user_id)")
         if "balance" not in user_cols:
             c.execute("ALTER TABLE users ADD COLUMN balance REAL NOT NULL DEFAULT 0")
         if "referred_by" not in user_cols:
@@ -1519,17 +1522,81 @@ async def notify_duckgo_payment(result):
 async def api_duckgo_health(req):
     return web.Response(text="DuckGO notification endpoint (POST)",content_type="text/plain")
 
+async def api_profile_privacy(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
+    try:
+        body=await req.json()
+        public=body.get("public") if isinstance(body,dict) else None
+        if type(public) is not bool:raise ValueError("Выбери публичный или приватный профиль.")
+        with db() as c:
+            c.execute("UPDATE users SET leaderboard_public=? WHERE id=?",(int(public),uid))
+        return web.json_response({"ok":True,"leaderboard_public":public})
+    except (ValueError,TypeError) as exc:
+        return web.json_response({"message":str(exc)},status=400)
+
+async def api_leaderboard(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
+    # Rank by completed orders only. Expose one display label, never a private username or Telegram ID.
+    with db() as c:
+        rows=c.execute("""
+            WITH totals AS (
+                SELECT o.user_id,ROUND(SUM(o.total),2) AS spent,COUNT(*) AS orders_count
+                FROM orders o JOIN users u ON u.id=o.user_id
+                WHERE o.status='completed' AND COALESCE(u.banned,0)=0
+                GROUP BY o.user_id HAVING ROUND(SUM(o.total),2)>0
+            ), ranked AS (
+                SELECT t.*,ROW_NUMBER() OVER(ORDER BY spent DESC,orders_count DESC,user_id ASC) AS position
+                FROM totals t
+            )
+            SELECT r.*,u.name,u.username,u.leaderboard_public FROM ranked r
+            JOIN users u ON u.id=r.user_id WHERE r.position<=50 OR r.user_id=?
+            ORDER BY r.position
+        """,(uid,)).fetchall()
+    entries=[];me=None
+    for row in rows:
+        username=(row["username"] or "").strip().lstrip("@")
+        label="@"+username if row["leaderboard_public"] and username else (row["name"] or "Покупатель").strip() or "Покупатель"
+        item={"position":row["position"],"label":label,"spent":float(row["spent"]),
+              "orders_count":row["orders_count"],"is_me":row["user_id"]==uid}
+        if item["is_me"]:me=item
+        if item["position"]<=50:entries.append(item)
+    return web.json_response({"leaders":entries,"me":me})
+
+async def api_profile_avatar(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
+    # Only the authenticated user's own photo, no caller-controlled Telegram ID.
+    try:
+        async def load_photo():
+            photos=await bot.get_user_profile_photos(user_id=uid,limit=1)
+            if not photos.photos:return None
+            candidates=[p for p in photos.photos[0] if not p.file_size or p.file_size<=1024*1024]
+            if not candidates:return None
+            photo=min(candidates,key=lambda p:abs(p.width-200))
+            destination=io.BytesIO()
+            await bot.download(photo.file_id,destination=destination,timeout=5)
+            raw=destination.getvalue()
+            return compress_image(raw) if raw and len(raw)<=1024*1024 else None
+        content=await asyncio.wait_for(load_photo(),timeout=8)
+        if content:return web.Response(body=content,content_type="image/webp")
+    except Exception:
+        logging.info("Profile photo unavailable for authenticated user")
+    return web.Response(status=404)
+
 async def api_account(req):
     uid=verified_user(req)
     if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
     with db() as c:
         ensure_user_row(c,uid)
-        user=c.execute("SELECT balance FROM users WHERE id=?",(uid,)).fetchone()
+        user=c.execute("SELECT balance,name,username,leaderboard_public FROM users WHERE id=?",(uid,)).fetchone()
         orders=[dict(x) for x in c.execute("SELECT id,status,total,created_at,email,delivery_method,recipient_username FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 30",(uid,)).fetchall()]
         tx=[dict(x) for x in c.execute("SELECT id,amount,type,description,created_at FROM balance_transactions WHERE user_id=? ORDER BY id DESC LIMIT 50",(uid,)).fetchall()]
         topups=[dict(x) for x in c.execute("SELECT id,amount,status,created_at FROM topup_requests WHERE user_id=? ORDER BY id DESC LIMIT 20",(uid,)).fetchall()]
         duckgo=[duckgo_public_payment(x,uid) for x in c.execute("SELECT * FROM duckgo_payments WHERE user_id=? AND hidden_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 20",(uid,))]
-    return web.json_response({"balance":float(user["balance"] or 0),"orders":orders,"transactions":tx,"topups":topups,
+    return web.json_response({"balance":float(user["balance"] or 0),"name":user["name"] or "Покупатель","username":user["username"] or "",
+        "leaderboard_public":bool(user["leaderboard_public"]),"orders":orders,"transactions":tx,"topups":topups,
         "duckgo_available":duckgo_available(uid),"duckgo_mode":DUCKGO_MODE if duckgo_available(uid) else None,"duckgo_payments":duckgo})
 
 async def api_create_topup(req):
@@ -2203,6 +2270,9 @@ def create_app():
     app=web.Application(client_max_size=MAX_IMAGE_SIZE+1024*1024,middlewares=[no_cache])
     app.router.add_get("/api/catalog",api_catalog)
     app.router.add_get("/api/account",api_account)
+    app.router.add_get("/api/account/avatar",api_profile_avatar)
+    app.router.add_post("/api/account/privacy",api_profile_privacy)
+    app.router.add_get("/api/leaderboard",api_leaderboard)
     app.router.add_get("/api/favorites",api_favorites)
     app.router.add_post("/api/favorites",api_favorites)
     app.router.add_get("/api/referrals",api_referrals)
