@@ -18,7 +18,7 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261227-3"
+APP_VERSION="20261228-1"
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -235,7 +235,7 @@ def init():
         c.execute("INSERT OR IGNORE INTO settings VALUES('rate_updated_at','')")
         c.execute("INSERT OR IGNORE INTO settings VALUES('rate_date','')")
         c.execute("INSERT OR IGNORE INTO settings VALUES('rate_source','CBR')")
-        c.execute("INSERT OR IGNORE INTO settings VALUES('referral_reward','50')")
+        c.execute("INSERT OR IGNORE INTO settings VALUES('referral_reward_percent','10')")
         c.execute("INSERT OR IGNORE INTO settings VALUES('broadcast_enabled','1')")
         broadcast_cols={row[1] for row in c.execute("PRAGMA table_info(broadcasts)").fetchall()}
         for col in ("photo_url","button_text","button_url"):
@@ -311,7 +311,7 @@ def kb(uid):
     if URL.startswith("https://") and "YOUR-DOMAIN" not in URL:
         rows.append([InlineKeyboardButton(text="Открыть Mini App",web_app=WebAppInfo(url=APP_URL),style="danger",icon_custom_emoji_id="5282843764451195532")])
     rows += [[InlineKeyboardButton(text="Каталог",callback_data="catalogs",icon_custom_emoji_id="5193065010795911968"),InlineKeyboardButton(text="Корзина",callback_data="pollcart",icon_custom_emoji_id="5400090058030075645")],[InlineKeyboardButton(text="Избранное",callback_data="favorites",icon_custom_emoji_id="5337080053119336309"),InlineKeyboardButton(text="Покупки",callback_data="myorders",icon_custom_emoji_id="5381975814415866082")],[InlineKeyboardButton(text="Баланс",callback_data="balance",icon_custom_emoji_id="5231449120635370684"),InlineKeyboardButton(text="Пополнить баланс",callback_data="topup_start",style="success")],[InlineKeyboardButton(text="Рефералы",callback_data="referrals",icon_custom_emoji_id="5260399854500191689"),InlineKeyboardButton(text="Поддержка",callback_data="support",icon_custom_emoji_id="5444965061749644170")]]
-    rows.append([InlineKeyboardButton(text="🔗 Отзывы",url="https://t.me/MEPTB_SHOP_OTZOV",icon_custom_emoji_id="5271604874419647061")])
+    rows.append([InlineKeyboardButton(text="Отзывы",url="https://t.me/MEPTB_SHOP_OTZOV",icon_custom_emoji_id="5271604874419647061")])
     if isadmin(uid):
         rows.append([InlineKeyboardButton(text="Админ-панель",callback_data="admin",icon_custom_emoji_id="5341715473882955310")])
     rows.append([InlineKeyboardButton(text="DSS",url="https://t.me/DSStore_APP",style="primary",icon_custom_emoji_id="5454232261144616726")])
@@ -781,11 +781,11 @@ async def polling_referrals(q):
     with db() as c:
         invited=c.execute("SELECT COUNT(*) FROM users WHERE referred_by=?",(q.from_user.id,)).fetchone()[0]
         earned=c.execute("SELECT COALESCE(SUM(amount),0) FROM referral_rewards WHERE referrer_id=?",(q.from_user.id,)).fetchone()[0]
-        reward=float(c.execute("SELECT value FROM settings WHERE key='referral_reward'").fetchone()[0])
+        reward=float(c.execute("SELECT value FROM settings WHERE key='referral_reward_percent'").fetchone()[0])
     try:
         me=await bot.get_me();link=f"https://t.me/{me.username}?start=ref_{q.from_user.id}"
     except Exception:link="Ссылка временно недоступна."
-    await q.message.edit_text(f"🎁 <b>Реферальная программа</b>\n\nТвоя ссылка:\n<code>{link}</code>\n\nПриглашено: {invited}\nНачислено: {float(earned):.2f} ₽\nНаграда: {reward:.2f} ₽ за первую выполненную покупку приглашённого.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⬅️ Главное меню",callback_data="home")]]),parse_mode="HTML")
+    await q.message.edit_text(f"🎁 <b>Реферальная программа</b>\n\nТвоя ссылка:\n<code>{link}</code>\n\nПриглашено: {invited}\nНачислено: {float(earned):.2f} ₽\nНаграда: {reward:g}% от суммы первой выполненной покупки каждого приглашённого.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⬅️ Главное меню",callback_data="home")]]),parse_mode="HTML")
     await q.answer()
 
 @dp.callback_query(F.data=="balance")
@@ -1535,12 +1535,9 @@ async def api_profile_privacy(req):
     except (ValueError,TypeError) as exc:
         return web.json_response({"message":str(exc)},status=400)
 
-async def api_leaderboard(req):
-    uid=verified_user(req)
-    if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
-    # Rank by completed orders only. Expose one display label, never a private username or Telegram ID.
+def leaderboard_rows(uid):
     with db() as c:
-        rows=c.execute("""
+        return c.execute("""
             WITH totals AS (
                 SELECT o.user_id,ROUND(SUM(o.total),2) AS spent,COUNT(*) AS orders_count
                 FROM orders o JOIN users u ON u.id=o.user_id
@@ -1554,20 +1551,30 @@ async def api_leaderboard(req):
             JOIN users u ON u.id=r.user_id WHERE r.position<=50 OR r.user_id=?
             ORDER BY r.position
         """,(uid,)).fetchall()
+
+def leaderboard_avatar_key(uid):
+    return hmac.new(TOKEN.encode(),f"leader-avatar:{uid}".encode(),hashlib.sha256).hexdigest()[:32]
+
+async def api_leaderboard(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
+    # Rank by completed orders only. Never include a private username or raw Telegram ID.
     entries=[];me=None
-    for row in rows:
+    for row in leaderboard_rows(uid):
         username=(row["username"] or "").strip().lstrip("@")
         label="@"+username if row["leaderboard_public"] and username else (row["name"] or "Покупатель").strip() or "Покупатель"
         item={"position":row["position"],"label":label,"spent":float(row["spent"]),
-              "orders_count":row["orders_count"],"is_me":row["user_id"]==uid}
+              "orders_count":row["orders_count"],"is_me":row["user_id"]==uid,
+              "avatar_key":leaderboard_avatar_key(row["user_id"])}
         if item["is_me"]:me=item
         if item["position"]<=50:entries.append(item)
     return web.json_response({"leaders":entries,"me":me})
 
-async def api_profile_avatar(req):
-    uid=verified_user(req)
-    if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
-    # Only the authenticated user's own photo, no caller-controlled Telegram ID.
+# Bound the number of simultaneous Telegram calls and the size of the short-lived in-memory cache.
+LEADER_AVATAR_CACHE={}
+LEADER_AVATAR_LIMIT=asyncio.Semaphore(4)
+
+async def telegram_avatar_bytes(uid):
     try:
         async def load_photo():
             photos=await bot.get_user_profile_photos(user_id=uid,limit=1)
@@ -1578,12 +1585,38 @@ async def api_profile_avatar(req):
             destination=io.BytesIO()
             await bot.download(photo.file_id,destination=destination,timeout=5)
             raw=destination.getvalue()
-            return compress_image(raw) if raw and len(raw)<=1024*1024 else None
-        content=await asyncio.wait_for(load_photo(),timeout=8)
-        if content:return web.Response(body=content,content_type="image/webp")
+            if not raw or len(raw)>1024*1024:return None
+            with Image.open(io.BytesIO(raw)) as im:
+                im.thumbnail((200,200),Image.Resampling.LANCZOS)
+                output=io.BytesIO();im.convert("RGB").save(output,format="WEBP",quality=82)
+                return output.getvalue()
+        return await asyncio.wait_for(load_photo(),timeout=8)
     except Exception:
-        logging.info("Profile photo unavailable for authenticated user")
-    return web.Response(status=404)
+        logging.info("Telegram profile photo unavailable")
+        return None
+
+async def api_profile_avatar(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
+    content=await telegram_avatar_bytes(uid)
+    return web.Response(body=content,content_type="image/webp") if content else web.Response(status=404)
+
+async def api_leaderboard_avatar(req):
+    uid=verified_user(req)
+    if uid is None:return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
+    key=req.match_info["key"]
+    if not re.fullmatch(r"[a-f0-9]{32}",key):return web.Response(status=404)
+    target=next((r["user_id"] for r in leaderboard_rows(uid) if hmac.compare_digest(leaderboard_avatar_key(r["user_id"]),key)),None)
+    if target is None:return web.Response(status=404)
+    async with LEADER_AVATAR_LIMIT:
+        now=time.monotonic();cached=LEADER_AVATAR_CACHE.get(key)
+        if cached and cached[0]>now:content=cached[1]
+        else:
+            content=await telegram_avatar_bytes(target)
+            if len(LEADER_AVATAR_CACHE)>=256:
+                LEADER_AVATAR_CACHE.pop(next(iter(LEADER_AVATAR_CACHE)),None)
+            LEADER_AVATAR_CACHE[key]=(time.monotonic()+(600 if content else 60),content)
+    return web.Response(body=content,content_type="image/webp") if content else web.Response(status=404)
 
 async def api_account(req):
     uid=verified_user(req)
@@ -1693,11 +1726,11 @@ async def api_referrals(req):
         buyers=c.execute("SELECT COUNT(DISTINCT r.invited_user_id) count FROM referral_rewards r WHERE r.referrer_id=?",(uid,)).fetchone()
         earned=c.execute("SELECT COALESCE(SUM(amount),0) total FROM referral_rewards WHERE referrer_id=?",(uid,)).fetchone()
         recent=[dict(x) for x in c.execute("SELECT amount,created_at FROM referral_rewards WHERE referrer_id=? ORDER BY id DESC LIMIT 20",(uid,)).fetchall()]
-        cfg=c.execute("SELECT value FROM settings WHERE key='referral_reward'").fetchone()
+        cfg=c.execute("SELECT value FROM settings WHERE key='referral_reward_percent'").fetchone()
     try:
         me=await bot.get_me();link=f"https://t.me/{me.username}?start=ref_{uid}"
     except Exception:link=f"https://t.me/?start=ref_{uid}"
-    return web.json_response({"link":link,"invited":row["count"],"buyers":buyers["count"],"earned":float(earned["total"] or 0),"reward":float(cfg["value"] if cfg else 0),"history":recent})
+    return web.json_response({"link":link,"invited":row["count"],"buyers":buyers["count"],"earned":float(earned["total"] or 0),"reward_percent":float(cfg["value"] if cfg else 10),"history":recent})
 
 async def api_admin_stats(req):
     uid=verified_user(req)
@@ -1717,8 +1750,8 @@ async def api_admin_stats(req):
         recent=[dict(x) for x in c.execute("SELECT date(created_at) day,COUNT(*) orders,COALESCE(SUM(total),0) revenue FROM orders WHERE status!='cancelled' GROUP BY date(created_at) ORDER BY day DESC LIMIT 14").fetchall()]
         cancelled=c.execute("SELECT COUNT(*) n,COALESCE(SUM(total),0) amount FROM orders WHERE status='cancelled'").fetchone()
         referrals=c.execute("SELECT COUNT(*) n,COALESCE(SUM(amount),0) amount FROM referral_rewards").fetchone()
-        referral_reward=float(c.execute("SELECT value FROM settings WHERE key='referral_reward'").fetchone()[0])
-    return web.json_response({"users":users["n"],"buyers":buyers["n"],"new_users_today":new_users_today["n"],"new_users_30d":new_users_30d["n"],"repeat_buyers":repeat_buyers["n"],"referral_reward":referral_reward,"orders":total["n"],"revenue":float(total["revenue"] or 0),"completed_orders":completed["n"],"completed_revenue":float(completed["revenue"] or 0),"today":{"orders":today["n"],"revenue":float(today["revenue"] or 0)},"last30":{"orders":month["n"],"revenue":float(month["revenue"] or 0)},"cancelled":{"orders":cancelled["n"],"amount":float(cancelled["amount"] or 0)},"referrals":{"count":referrals["n"],"paid":float(referrals["amount"] or 0)},"popular":popular,"daily":recent})
+        referral_reward=float(c.execute("SELECT value FROM settings WHERE key='referral_reward_percent'").fetchone()[0])
+    return web.json_response({"users":users["n"],"buyers":buyers["n"],"new_users_today":new_users_today["n"],"new_users_30d":new_users_30d["n"],"repeat_buyers":repeat_buyers["n"],"referral_reward_percent":referral_reward,"orders":total["n"],"revenue":float(total["revenue"] or 0),"completed_orders":completed["n"],"completed_revenue":float(completed["revenue"] or 0),"today":{"orders":today["n"],"revenue":float(today["revenue"] or 0)},"last30":{"orders":month["n"],"revenue":float(month["revenue"] or 0)},"cancelled":{"orders":cancelled["n"],"amount":float(cancelled["amount"] or 0)},"referrals":{"count":referrals["n"],"paid":float(referrals["amount"] or 0)},"popular":popular,"daily":recent})
 
 async def api_admin_reset_stats(req):
     uid=verified_user(req)
@@ -1747,6 +1780,7 @@ async def api_admin_reset_stats(req):
             else:
                 c.execute("DELETE FROM users")
             # Keep AUTOINCREMENT counters: old Telegram buttons must never refer to a new order/request.
+        LEADER_AVATAR_CACHE.clear()
         for state in (TOPUP_INPUT,DUCKGO_INPUT,POLL_RECIPIENT_INPUT,POLL_RECIPIENT_CONFIRM,
                       POLL_QUANTITY_INPUT,POLL_CHECKOUT_QUOTES,REVIEW_INPUT):
             state.clear()
@@ -1760,10 +1794,10 @@ async def api_admin_settings(req):
     if uid is None:return web.json_response({"message":"Не удалось проверить Telegram."},status=401)
     if not isadmin(uid):return web.json_response({"message":"Недостаточно прав."},status=403)
     try:
-        body=await req.json();reward=round(float(body.get("referral_reward",0)),2)
-        if not math.isfinite(reward) or reward<0 or reward>100000:raise ValueError("Награда должна быть от 0 до 100 000 ₽.")
-        with db() as c:c.execute("INSERT INTO settings(key,value) VALUES('referral_reward',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(str(reward),))
-        return web.json_response({"ok":True,"referral_reward":reward})
+        body=await req.json();reward=round(float(body.get("referral_reward_percent")),2)
+        if not math.isfinite(reward) or reward<0 or reward>100:raise ValueError("Процент должен быть от 0 до 100.")
+        with db() as c:c.execute("INSERT INTO settings(key,value) VALUES('referral_reward_percent',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(str(reward),))
+        return web.json_response({"ok":True,"referral_reward_percent":reward})
     except (ValueError,TypeError) as e:return web.json_response({"message":str(e)},status=400)
 
 async def run_broadcast(bid,message=None):
@@ -1843,9 +1877,12 @@ async def change_order_status(oid,status):
         c.execute("UPDATE orders SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",(status,oid))
         if status=="completed":
             invited=c.execute("SELECT referred_by FROM users WHERE id=?",(o["user_id"],)).fetchone()
-            if invited and invited["referred_by"] and not c.execute("SELECT 1 FROM referral_rewards WHERE invited_user_id=?",(o["user_id"],)).fetchone():
-                setting=c.execute("SELECT value FROM settings WHERE key='referral_reward'").fetchone()
-                reward=round(float(setting["value"] if setting else 0),2)
+            if (invited and invited["referred_by"]
+                and not c.execute("SELECT 1 FROM referral_rewards WHERE invited_user_id=?",(o["user_id"],)).fetchone()
+                and not c.execute("SELECT 1 FROM orders WHERE user_id=? AND status='completed' AND id!=?",(o["user_id"],oid)).fetchone()):
+                setting=c.execute("SELECT value FROM settings WHERE key='referral_reward_percent'").fetchone()
+                percent=Decimal(setting["value"] if setting else "10")
+                reward=money(Decimal(str(o["total"]))*percent/100)
                 if reward>0 and invited["referred_by"]!=o["user_id"]:
                     c.execute("INSERT OR IGNORE INTO referral_rewards(referrer_id,invited_user_id,order_id,amount) VALUES(?,?,?,?)",(invited["referred_by"],o["user_id"],oid,reward))
                     if c.execute("SELECT changes()").fetchone()[0]==1:
@@ -2273,6 +2310,7 @@ def create_app():
     app.router.add_get("/api/account/avatar",api_profile_avatar)
     app.router.add_post("/api/account/privacy",api_profile_privacy)
     app.router.add_get("/api/leaderboard",api_leaderboard)
+    app.router.add_get("/api/leaderboard/avatar/{key}",api_leaderboard_avatar)
     app.router.add_get("/api/favorites",api_favorites)
     app.router.add_post("/api/favorites",api_favorites)
     app.router.add_get("/api/referrals",api_referrals)

@@ -98,7 +98,7 @@ class ShopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([x["spent"] for x in result["leaders"]],[150,120,90,80])
         self.assertEqual(result["me"]["position"],4)
         self.assertEqual(result["leaders"][1]["orders_count"],2)
-        self.assertEqual(set(result["leaders"][1]),{"position","label","spent","orders_count","is_me"})
+        self.assertEqual(set(result["leaders"][1]),{"position","label","spent","orders_count","is_me","avatar_key"})
         self.assertNotIn("private_handle",json.dumps(result))
         self.assertFalse((await self.req("GET","/api/account"))[1]["leaderboard_public"])
         self.assertEqual((await self.req("POST","/api/account/privacy",body={"public":"true"}))[0],400)
@@ -108,6 +108,63 @@ class ShopTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.req("GET","/api/account"))[1]["leaderboard_public"])
         self.assertEqual((await self.req("POST","/api/account/privacy",body={"public":False}))[0],200)
         self.assertEqual((await self.req("GET","/api/leaderboard"))[1]["me"]["label"],"Test <buyer>")
+
+    async def test_referral_percent_migration_and_first_completed_only(self):
+        for uid in (42,43,44,45):
+            await self.req("GET","/api/account",uid)
+        with main.db() as c:
+            c.execute("INSERT OR REPLACE INTO settings VALUES('referral_reward','25')")
+            c.execute("DELETE FROM settings WHERE key='referral_reward_percent'")
+            c.execute("UPDATE users SET referred_by=42 WHERE id IN (43,44,45)")
+            first=c.execute("INSERT INTO orders(user_id,total,status) VALUES(43,123.45,'processing')").lastrowid
+            second=c.execute("INSERT INTO orders(user_id,total,status) VALUES(43,500,'processing')").lastrowid
+            old=c.execute("INSERT INTO orders(user_id,total,status) VALUES(44,100,'completed')").lastrowid
+            c.execute("INSERT INTO referral_rewards(referrer_id,invited_user_id,order_id,amount) VALUES(42,44,?,25)",(old,))
+            repeat=c.execute("INSERT INTO orders(user_id,total,status) VALUES(44,500,'processing')").lastrowid
+            c.execute("INSERT INTO orders(user_id,total,status) VALUES(45,5,'completed')")
+            late=c.execute("INSERT INTO orders(user_id,total,status) VALUES(45,500,'processing')").lastrowid
+        main.init()
+        self.assertEqual((await self.req("GET","/api/referrals",42))[1]["reward_percent"],10)
+        result=await main.change_order_status(first,"completed")
+        self.assertEqual(result["referral_reward"],12.35)
+        self.assertEqual(self.balance(42),12.35)
+        for oid in (second,repeat,late):
+            self.assertEqual((await main.change_order_status(oid,"completed"))["referral_reward"],0)
+        self.assertEqual(self.balance(42),12.35)
+        with self.assertRaises(ValueError):await main.change_order_status(first,"completed")
+        self.assertEqual((await self.req("GET","/api/referrals",42))[1]["earned"],37.35)
+        self.assertEqual((await self.req("POST","/api/admin/settings",999,{"referral_reward_percent":101}))[0],400)
+        self.assertEqual((await self.req("POST","/api/admin/settings",999,{"referral_reward_percent":10}))[0],200)
+
+    async def test_leaderboard_avatar_opaque_key_and_eligibility(self):
+        import io
+        from PIL import Image
+        jpg=io.BytesIO()
+        Image.new("RGB",(80,80),"purple").save(jpg,format="JPEG")
+        photo=SimpleNamespace(file_id="photo",width=80,file_size=len(jpg.getvalue()))
+        main.bot.get_user_profile_photos=AsyncMock(return_value=SimpleNamespace(photos=[[photo]]))
+        async def download(file_id,destination,timeout):destination.write(jpg.getvalue())
+        main.bot.download=AsyncMock(side_effect=download)
+        main.LEADER_AVATAR_CACHE.clear()
+        self.addCleanup(main.LEADER_AVATAR_CACHE.clear)
+        with main.db() as c:
+            c.execute("INSERT INTO users(id,name,username) VALUES(43,'Private','secret_handle')")
+            c.execute("INSERT INTO orders(user_id,total,status) VALUES(43,100,'completed')")
+        _,result=await self.req("GET","/api/leaderboard")
+        row=result["leaders"][0]
+        self.assertEqual(row["label"],"Private")
+        self.assertNotIn("secret_handle",json.dumps(row))
+        path="/api/leaderboard/avatar/"+row["avatar_key"]
+        self.assertEqual((await self.client.get(path)).status,401)
+        self.assertEqual((await self.client.get("/api/leaderboard/avatar/43",headers=auth(42))).status,404)
+        for _ in range(2):
+            r=await self.client.get(path,headers=auth(42))
+            self.assertEqual(r.status,200)
+            self.assertEqual(r.headers["Content-Type"],"image/webp")
+            self.assertEqual((await r.read())[:4],b"RIFF")
+        main.bot.get_user_profile_photos.assert_awaited_once_with(user_id=43,limit=1)
+        with main.db() as c:c.execute("UPDATE users SET banned=1 WHERE id=43")
+        self.assertEqual((await self.client.get(path,headers=auth(42))).status,404)
 
     async def test_leaderboard_own_position_outside_top(self):
         await self.req("GET","/api/account",42)
