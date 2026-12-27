@@ -135,6 +135,42 @@ class DuckgoTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(account["balance"],0)
         self.assertEqual(self.txcount(),0)
         self.assertEqual(account["duckgo_payments"][0]["status"],"paid")
+    async def test_reset_hides_test_invoices_without_losing_audit(self):
+        with patch.object(main,"DUCKGO_MODE","test"):
+            _,pending=await self.create(uid=999)
+            _,paid=await self.create("20.00",uid=999)
+            self.assertEqual(await self.webhook(self.fields(paid["id"],amount="20.00",provider="777")),(200,"YES"))
+            status,_=await self.req("POST","/api/admin/reset-stats",999,{"confirm":"RESET_USERS_AND_STATS"})
+            self.assertEqual(status,200)
+            self.assertEqual((await self.req("GET","/api/account",999))[1]["duckgo_payments"],[])
+            main.init()
+            self.assertEqual((await self.req("GET","/api/account",999))[1]["duckgo_payments"],[])
+            _,new=await self.create(uid=999)
+            self.assertNotEqual(new["id"],pending["id"])
+            callback=self.fields(pending["id"])
+            self.assertEqual(await self.webhook(callback),(200,"YES"))
+            self.assertEqual(await self.webhook(callback),(200,"YES"))
+            self.assertEqual(self.balance(999),0)
+            self.assertEqual(self.txcount(),0)
+            self.assertEqual([x["id"] for x in (await self.req("GET","/api/account",999))[1]["duckgo_payments"]],[new["id"]])
+            with main.db() as c:
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM duckgo_payments WHERE hidden_at IS NOT NULL").fetchone()[0],2)
+
+    async def test_hide_only_own_test_invoice_and_create_new(self):
+        _,live=await self.create()
+        path="/api/payments/duckgo/hide-test"
+        self.assertEqual((await self.req("POST",path,42,{"id":live["id"]}))[0],409)
+        with patch.object(main,"DUCKGO_MODE","test"):
+            _,test=await self.create(uid=999)
+            self.assertEqual((await self.req("POST",path,42,{"id":test["id"]}))[0],404)
+            self.assertEqual((await self.req("POST",path,999,{"id":test["id"]}))[0],200)
+            self.assertEqual((await self.req("POST",path,999,{"id":test["id"]}))[0],200)
+            self.assertEqual((await self.req("GET","/api/account",999))[1]["duckgo_payments"],[])
+            _,new=await self.create(uid=999)
+            self.assertNotEqual(new["id"],test["id"])
+            self.assertEqual(await self.webhook(self.fields(test["id"])),(200,"YES"))
+            self.assertEqual(self.balance(999),0)
+
     async def test_webhook_http_contract_and_manual_topup_unchanged(self):
         r=await self.client.get("/api/payments/duckgo")
         self.assertEqual(r.status,200)
