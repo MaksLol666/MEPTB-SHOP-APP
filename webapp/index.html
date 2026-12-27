@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#10071e"><meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta name="theme-color" content="#050408"><meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <title>MËPTB Shop</title>
 <style>
 :root {
@@ -258,8 +258,49 @@ header { background:#12091feF; border-bottom-color:#b975ff6a; box-shadow:0 3px 2
 .track-step.done { color:var(--text); }.track-step.done .track-dot { background:#bf7bff;border-color:#e4c4ff;box-shadow:0 0 11px #bf7bff65; }
 .track-step.cancelled .track-dot { background:#ee7da5;border-color:#ffb4cc; }
 .track-link { width:100%;margin-top:8px; }
+
+/* Local brand splash: visible from the first HTML paint, independent of Telegram SDK. */
+body.booting { background:#050408; overflow:hidden; }
+body.booting #app { visibility:hidden; }
+.boot-splash { position:fixed; z-index:1000; inset:0; display:grid; place-items:center; background:#050408; color:#fff; padding:24px max(24px,env(safe-area-inset-right)) 24px max(24px,env(safe-area-inset-left)); overflow:auto; }
+.boot-brand { display:flex; flex-direction:column; align-items:center; width:100%; max-width:440px; text-align:center; }
+.boot-rose { display:block; width:min(55vw,250px,36vh); height:auto; flex:none; margin:0 auto 15px; color:#9400ff; }
+.boot-title { font-size:clamp(23px,6.6vw,39px); font-weight:850; letter-spacing:.045em; line-height:1.15; white-space:nowrap; margin:0; }
+.boot-progress { position:relative; overflow:hidden; width:min(62%,240px); height:7px; background:#2c1546; border-radius:99px; margin:34px auto 0; }
+.boot-progress span { display:block; width:68%; height:100%; border-radius:inherit; background:#9900ff; animation:boot-sweep 1.35s ease-in-out infinite alternate; will-change:transform; }
+@keyframes boot-sweep { from { transform:translateX(-73%); } to { transform:translateX(47%); } }
+.boot-splash.complete .boot-progress span { animation:none; width:100%; transform:none; }
+.boot-error { width:min(100%,340px); color:#d5c6e8; font-size:14px; margin-top:24px; }
+.boot-retry { appearance:none; padding:12px 18px; border:1px solid #914bcd; border-radius:12px; background:#2c124a; color:white; font-weight:700; margin-top:10px; }
+@media (max-height:420px) { .boot-rose { width:min(42vw,29vh,180px); margin-bottom:10px; } .boot-progress { margin-top:18px; } .boot-error { margin-top:12px; } }
+@media (prefers-reduced-motion:reduce) { .boot-progress span { animation:none; } }
 </style></head>
-<body><div id="app">
+
+<body class="booting">
+<section id="bootSplash" class="boot-splash" aria-label="MËPTB Shop — запуск приложения">
+  <div class="boot-brand">
+    <svg class="boot-rose" viewBox="0 0 440 530" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+      <g fill="currentColor">
+        <path d="M157 526 C168 459 156 380 142 322 C126 256 104 202 118 130 C130 65 164 5 216 4 C258 1 294 33 310 78 C320 107 327 111 355 122 C384 133 408 146 426 161 C393 147 359 145 329 119 C317 142 277 151 230 176 C246 154 266 137 289 121 C310 106 302 82 291 62 C267 19 219 8 186 31 C148 57 132 116 132 168 C132 227 154 279 167 341 C183 418 185 477 175 526 Z"/>
+        <path d="M130 75 L121 68 L137 72 Z M166 375 C177 369 187 374 193 378 C180 383 177 391 173 403 Z"/>
+        <path d="M143 274 C120 249 102 241 81 252 C61 261 54 277 42 292 L36 284 C55 253 69 242 86 244 C106 242 128 257 145 269 Z"/>
+        <path d="M81 255 C63 268 43 271 23 285 L32 290 C17 305 10 319 4 332 L17 329 C8 354 8 378 15 409 C27 385 39 366 54 352 L60 367 C72 349 75 331 76 320 L82 325 C87 300 88 277 81 255 Z"/>
+        <path d="M274 161 C238 174 237 207 239 240 C239 265 231 282 222 294 C235 303 249 302 262 294 C249 293 249 290 254 281 C274 245 252 211 266 184 Z"/>
+        <path d="M284 162 C302 151 312 145 325 133 C338 146 352 148 368 154 C390 170 394 207 379 228 C367 246 348 248 324 257 C302 265 284 286 286 308 C287 321 293 332 301 340 C276 332 263 309 266 289 C268 267 278 246 276 225 C271 202 269 181 284 162 Z"/>
+        <path d="M378 160 C399 170 407 192 413 215 C420 239 424 246 437 255 C422 271 402 268 391 257 C407 266 419 261 421 254 C397 231 402 192 378 160 Z"/>
+        <path d="M379 235 C385 251 395 260 400 273 C410 292 399 306 388 316 C397 295 386 283 367 284 C347 285 329 275 315 270 C338 259 363 253 379 235 Z"/>
+        <path d="M309 278 C327 291 347 290 370 292 C352 301 335 307 322 322 C318 328 315 337 313 343 C299 330 298 310 301 296 Z"/>
+        <path d="M376 296 C366 311 348 321 332 323 C344 313 360 307 376 296 Z"/>
+      </g>
+      <path d="M78 266 Q44 306 27 361" fill="none" stroke="#050408" stroke-width="4" stroke-linecap="round"/>
+    </svg>
+    <h1 class="boot-title">MËPTB SHOP</h1>
+    <div id="bootProgress" class="boot-progress" role="progressbar" aria-label="Загрузка магазина"><span></span></div>
+    <div id="bootErrorPanel" class="boot-error" hidden role="alert"><div id="bootError"></div><button class="boot-retry" id="retryBoot" type="button">Повторить загрузку</button></div>
+    <noscript><style>.boot-progress{display:none}</style><p class="boot-error">Включи JavaScript и открой магазин заново.</p></noscript>
+  </div>
+</section>
+<div id="app" inert aria-hidden="true">
 <header><img id="storeLogo" class="brand-logo" alt="MËPTB"><div><div class="brand-title">MËPTB Shop</div><div class="brand-sub">Игровые товары и цифровые услуги</div><div class="shop-status" id="shopStatus" hidden></div></div></header>
 <main><section id="content" aria-live="polite"><div class="loading">Подключаем магазин…</div><noscript><div class="empty">Включи JavaScript и открой магазин заново.</div></noscript></section></main>
 <nav class="bottom-nav" aria-label="Основная навигация">
@@ -835,34 +876,52 @@ async function shopJSON(path,headers){
  })();
  try{return await Promise.race([request,timeout])}finally{clearTimeout(timer)}
 }
-async function loadData(render){
+async function loadData(render,onReady){
  if(!tg||!tg.initData)throw Error("Telegram не передал данные авторизации. Открой Mini App кнопкой внутри бота.");
  const headers={"X-Telegram-Init-Data":tg.initData};
  const [j,cj]=await Promise.all([shopJSON("/api/catalog",headers),shopJSON("/api/cart",headers)]);
  if(!j||!Array.isArray(j.catalogs)||!j.pricing||!cj||!Array.isArray(cj.items))throw Error("Магазин вернул неполные данные. Попробуй ещё раз.");
  const nextCart={};for(const item of cj.items)nextCart[item.product_id]=Number(item.quantity);
- data=j;cart=nextCart;cartQuantityDraft={};updateShopStatus();updateNav();if(render!==false)renderHome();
+ data=j;cart=nextCart;cartQuantityDraft={};updateShopStatus();updateNav();if(render!==false)renderHome();if(onReady)onReady();
  // Favorites are supplementary; an unavailable favorites endpoint must not hide the storefront.
  try{const fj=await shopJSON("/api/favorites",headers);if(fj&&Array.isArray(fj.items)){favoriteIds=new Set(fj.items.map(x=>Number(x.id)));if(render!==false&&view==="home")renderHome()}}catch(e){}
 }
+const bootSplash=document.getElementById("bootSplash"),bootProgress=document.getElementById("bootProgress"),bootErrorPanel=document.getElementById("bootErrorPanel"),appShell=document.getElementById("app");
+function setBootTheme(color){
+ for(const method of ["setHeaderColor","setBackgroundColor"]){try{if(typeof tg?.[method]==="function")tg[method](color)}catch(e){}}
+}
 function showBootError(message){
- setContent('<div class="panel"><h2>Не удалось открыть магазин</h2><p class="muted" id="bootError"></p><button class="btn primary" type="button" id="retryBoot">Повторить загрузку</button></div>');
+ bootSplash.classList.remove("complete");bootProgress.hidden=true;bootErrorPanel.hidden=false;
  document.getElementById("bootError").textContent=message;
- document.getElementById("retryBoot").onclick=boot;
+ document.getElementById("retryBoot").disabled=false;
+}
+function finishBoot(){
+ bootSplash.classList.add("complete");
+ // Brief ending animation only; no simulated waiting or delay for optional favorites.
+ setTimeout(()=>{
+  bootSplash.hidden=true;document.body.classList.remove("booting");
+  appShell.removeAttribute("inert");appShell.removeAttribute("aria-hidden");
+  document.querySelector('meta[name="theme-color"]').content="#10071e";
+  try{tg?.setHeaderColor?.("#10071e")}catch(e){}
+  try{tg?.setBackgroundColor?.("#0b0615")}catch(e){}
+ },140);
 }
 async function boot(){
  if(booting)return;booting=true;data=null;
+ bootSplash.hidden=false;bootSplash.classList.remove("complete");bootProgress.hidden=false;bootErrorPanel.hidden=true;
+ document.body.classList.add("booting");appShell.setAttribute("inert","");appShell.setAttribute("aria-hidden","true");
  setContent('<div class="loading">Подключаем магазин…</div>');
  try{
   tg=await loadTelegramSDK();
-  // Older clients may omit optional presentation methods. Auth remains mandatory.
-  for(const [method,args] of [["ready",[]],["expand",[]],["setHeaderColor",["#10071e"]],["setBackgroundColor",["#0b0615"]]]){
-   try{if(typeof tg[method]==="function")tg[method](...args)}catch(e){}
-  }
-  await loadData(true);
+  // Telegram's own initial loading screen is controlled by its client.
+  // Show the local branded HTML immediately once the SDK is available.
+  setBootTheme("#050408");
+  for(const method of ["ready","expand"]){try{if(typeof tg[method]==="function")tg[method]()}catch(e){}}
+  await loadData(true,finishBoot);
  }catch(e){showBootError(e&&e.message?e.message:"Не удалось загрузить магазин.")}
  finally{booting=false}
 }
+document.getElementById("retryBoot").onclick=boot;
 document.querySelectorAll("[data-nav]").forEach(b=>b.onclick=()=>{if(!data)return;if(b.dataset.nav==="home")goHome();if(b.dataset.nav==="search")showSearch();if(b.dataset.nav==="cart")showCart();if(b.dataset.nav==="leaders")showLeaderboard();if(b.dataset.nav==="profile")showProfile()});
 boot();
 setInterval(async()=>{if(!tg?.initData||!data)return;try{const o=await shopJSON("/api/shop/operations",{"X-Telegram-Init-Data":tg.initData});if(view!=="cart"&&!checkoutBusy)data.operations=o;updateShopStatus(o)}catch(e){}},30000);

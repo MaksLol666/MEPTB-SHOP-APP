@@ -127,6 +127,8 @@ class ShopTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('<script src="https://telegram.org/js/telegram-web-app.js"></script>',source)
         self.assertIn('script.async=true',source)
         self.assertIn('retryBoot',source)
+        self.assertIn('id="bootSplash"',source)
+        self.assertIn('class="boot-rose"',source)
         self.assertIn('boot();',source)
         self.assertIn('/assets/sbp.webp',source)
         image=await self.client.get("/assets/sbp.webp")
