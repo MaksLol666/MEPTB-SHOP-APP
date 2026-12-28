@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from decimal import Decimal, ROUND_HALF_UP
 import re
+import secrets
 import asyncio, html, hashlib, hmac, json, os, sqlite3, time, math, logging, uuid, io, shutil, aiohttp, xml.etree.ElementTree as ET
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -18,7 +19,8 @@ load_dotenv()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN=int(os.getenv("ADMIN_ID","0") or 0)
 URL=os.getenv("WEBAPP_URL","https://deadshop.bothost.tech/").strip() or "https://deadshop.bothost.tech/"
-APP_VERSION="20261228-3"
+APP_VERSION="20261228-4"
+WEBSITE_ORIGIN=os.getenv("WEBSITE_ORIGIN","https://meptb-shop.lucidash13.chatgpt.site").rstrip("/")
 APP_URL=URL+("&" if "?" in URL else "?")+"v="+APP_VERSION
 PORT=int(os.getenv("PORT") or os.getenv("WEB_SERVER_PORT") or "3000")
 RATE_REFRESH_SECONDS=6*60*60
@@ -184,6 +186,8 @@ def init():
         had_shared_cart=bool(c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cart_items'").fetchone())
         c.executescript("""
         CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT,name TEXT,banned INTEGER DEFAULT 0,created_at TEXT DEFAULT CURRENT_TIMESTAMP,leaderboard_public INTEGER NOT NULL DEFAULT 0 CHECK(leaderboard_public IN (0,1)));
+        CREATE TABLE IF NOT EXISTS website_codes(code_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS website_sessions(token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'new',total REAL NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,admin_note TEXT DEFAULT '',email TEXT DEFAULT '',delivery_method TEXT NOT NULL DEFAULT 'email',recipient_username TEXT NOT NULL DEFAULT '',FOREIGN KEY(user_id) REFERENCES users(id));
         CREATE TABLE IF NOT EXISTS order_items(id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL,product_id INTEGER NOT NULL,title TEXT NOT NULL,unit_price REAL NOT NULL,quantity INTEGER NOT NULL,line_total REAL NOT NULL,FOREIGN KEY(order_id) REFERENCES orders(id));
         CREATE TABLE IF NOT EXISTS order_status_events(order_id INTEGER NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(order_id,status),FOREIGN KEY(order_id) REFERENCES orders(id) ON DELETE CASCADE);
@@ -335,6 +339,14 @@ async def start(m):
     touch(m.from_user)
     clear_input(m.from_user.id)
     start_arg=(m.text or "").split(maxsplit=1)
+    if len(start_arg)>1 and start_arg[1]=="website_login":
+        if m.chat.type!="private" or blocked(m.from_user.id):
+            return
+        code=secrets.token_urlsafe(24)
+        with db() as c:
+            c.execute("DELETE FROM website_codes WHERE expires<=? OR user_id=?",(int(time.time()),m.from_user.id))
+            c.execute("INSERT INTO website_codes VALUES(?,?,?)",(website_digest(code),m.from_user.id,int(time.time())+300))
+        return await m.answer("Код входа на сайт MËPTB Shop (5 минут, один раз):\n<code>"+code+"</code>\n\nВведи его только на "+html.escape(WEBSITE_ORIGIN)+". Никому не пересылай код.",parse_mode="HTML")
     if len(start_arg)>1 and start_arg[1].startswith("ref_"):
         try:
             referrer=int(start_arg[1][4:])
@@ -1424,8 +1436,47 @@ def verify(raw):
     except Exception:
         return None
 
+def website_digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+async def api_website_login(req):
+    if req.headers.get("Origin")!=WEBSITE_ORIGIN:
+        return web.json_response({"message":"Недопустимый источник."},status=403)
+    body=await req.json()
+    code=str(body.get("code","")).strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32}",code):
+        return web.json_response({"message":"Неверный или просроченный код."},status=401)
+    now=int(time.time())
+    token=secrets.token_urlsafe(32)
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row=c.execute("SELECT user_id FROM website_codes WHERE code_hash=? AND expires>?",(website_digest(code),now)).fetchone()
+        if not row:
+            return web.json_response({"message":"Неверный или просроченный код."},status=401)
+        uid=row["user_id"]
+        c.execute("DELETE FROM website_codes WHERE code_hash=?",(website_digest(code),))
+        c.execute("DELETE FROM website_sessions WHERE expires<=?",(now,))
+        c.execute("INSERT INTO website_sessions VALUES(?,?,?)",(website_digest(token),uid,now+43200))
+    return web.json_response({"token":token,"expires":now+43200})
+
+async def api_website_logout(req):
+    token=req.headers.get("X-Shop-Session","")
+    if token and req.headers.get("Origin")==WEBSITE_ORIGIN:
+        with db() as c:c.execute("DELETE FROM website_sessions WHERE token_hash=?",(website_digest(token),))
+    return web.json_response({"ok":True})
+
 def verified_user(req):
     if "verified_uid" in req:return req["verified_uid"]
+    token=req.headers.get("X-Shop-Session","")
+    if token:
+        if req.headers.get("Origin")!=WEBSITE_ORIGIN or not re.fullmatch(r"[A-Za-z0-9_-]{43}",token) or req.path.startswith("/api/admin/"):
+            return None
+        with db() as c:
+            row=c.execute("SELECT user_id FROM website_sessions WHERE token_hash=? AND expires>?",(website_digest(token),int(time.time()))).fetchone()
+        if row:
+            req["verified_uid"]=row["user_id"]
+            return row["user_id"]
+        return None
     d=verify(req.headers.get("X-Telegram-Init-Data",""))
     if not d:
         return None
@@ -2146,10 +2197,11 @@ async def process_topup_request(rid,action):
 
 async def api_catalog(req):
     uid=verified_user(req)
-    if uid is None:
+    if uid is None and req.path!="/api/website/catalog":
         return web.json_response({"message":"Открой Mini App из Telegram."},status=401)
-    if blocked(uid):
+    if uid is not None and blocked(uid):
         return web.json_response({"message":"Доступ ограничен."},status=403)
+    admin_view=uid is not None and isadmin(uid) and req.path!="/api/website/catalog" and not req.headers.get("X-Shop-Session")
     with db() as c:
         archive_unavailable_products(c)
         out=[]
@@ -2159,14 +2211,14 @@ async def api_catalog(req):
             for y in c.execute("SELECT * FROM categories WHERE catalog_id=? ORDER BY id",(x["id"],)).fetchall():
                 archive_unavailable_products(c)
                 sql="SELECT id,title,description,price,stock,image_url,start_at,duration_seconds,expires_at,active,min_quantity,max_quantity,commission_enabled FROM products WHERE category_id=?"
-                if not isadmin(uid):sql+=" AND active=1 AND "+product_available_clause()
+                if not admin_view:sql+=" AND active=1 AND "+product_available_clause()
                 sql+=" ORDER BY id"
                 ps=[priced_product(p,fee) for p in c.execute(sql,(y["id"],)).fetchall()]
                 z["categories"].append({"id":y["id"],"title":y["title"],"emoji":y["emoji"],"image_url":y["image_url"] or "","products":ps})
             out.append(z)
         st={r["key"]:r["value"] for r in c.execute("SELECT * FROM settings").fetchall()}
         operations=shop_operations(c)
-    return web.json_response({"operations":operations,"catalogs":out,"is_admin":isadmin(uid),"theme":{"welcome_text":st.get("welcome_text",""),"store_logo":st.get("store_logo",""),"store_banner":st.get("store_banner","")},"pricing":{"commission_usd":float(st["fee"]),"usd_rub_rate":float(st["rate"]),"rate_updated_at":st.get("rate_updated_at",""),"rate_date":st.get("rate_date",""),"rate_source":st.get("rate_source","CBR")}})
+    return web.json_response({"operations":operations,"catalogs":out,"is_admin":admin_view,"theme":{"welcome_text":st.get("welcome_text",""),"store_logo":st.get("store_logo",""),"store_banner":st.get("store_banner","")},"pricing":{"commission_usd":float(st["fee"]),"usd_rub_rate":float(st["rate"]),"rate_updated_at":st.get("rate_updated_at",""),"rate_date":st.get("rate_date",""),"rate_source":st.get("rate_source","CBR")}})
 
 async def api_upload_product_image(req):
     uid=verified_user(req)
@@ -2500,8 +2552,27 @@ async def index_page(req):
 async def health(req):
     return web.json_response({"ok":True,"version":APP_VERSION})
 
+@web.middleware
+async def website_cors(req,handler):
+    origin=req.headers.get("Origin","")
+    if origin!=WEBSITE_ORIGIN or not req.path.startswith("/api/"):
+        return await handler(req)
+    if req.method=="OPTIONS":
+        response=web.Response(status=204)
+    else:
+        response=await handler(req)
+    response.headers["Access-Control-Allow-Origin"]=WEBSITE_ORIGIN
+    response.headers["Access-Control-Allow-Methods"]="GET, POST, OPTIONS"
+    response.headers["Access-Control-Allow-Headers"]="Content-Type, X-Shop-Session, X-Telegram-Init-Data"
+    response.headers["Vary"]="Origin"
+    return response
+
 def create_app():
-    app=web.Application(client_max_size=MAX_IMAGE_SIZE+1024*1024,middlewares=[no_cache])
+    app=web.Application(client_max_size=MAX_IMAGE_SIZE+1024*1024,middlewares=[website_cors,no_cache])
+    app.router.add_get("/api/website/catalog",api_catalog)
+    app.router.add_post("/api/website/login",api_website_login)
+    app.router.add_post("/api/website/logout",api_website_logout)
+    app.router.add_route("OPTIONS","/api/{tail:.*}",lambda req: web.Response(status=403))
     app.router.add_get("/api/catalog",api_catalog)
     app.router.add_get("/api/shop/operations",api_shop_operations)
     app.router.add_post("/api/admin/operations",api_admin_operations)
